@@ -2,3 +2,7 @@ autosync.sh
 autosync.log
 .env
 node_modules/
+autosync.sh
+autosync.log
+.env
+node_modules/
