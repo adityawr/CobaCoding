@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+from time import monotonic, sleep
+from uuid import uuid4
+import os
+
+import httpx
+
+
+DIRECT_LINE_BASE_URL = (
+    "https://directline.botframework.com/v3/directline"
+)
+
+
+class CopilotClientError(Exception):
+    """Kesalahan aman saat berkomunikasi dengan Copilot Studio."""
+
+
+def _authorization(value: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {value}",
+        "Content-Type": "application/json",
+    }
+
+
+def ask_copilot(prompt: str) -> str:
+    secret = os.getenv(
+        "COPILOT_DIRECT_LINE_SECRET",
+        "",
+    ).strip()
+
+    if not secret:
+        raise CopilotClientError(
+            "COPILOT_DIRECT_LINE_SECRET belum dikonfigurasi."
+        )
+
+    timeout_seconds = float(
+        os.getenv("COPILOT_TIMEOUT_SECONDS", "45")
+    )
+
+    user_id = f"dl_{uuid4().hex}"
+
+    timeout = httpx.Timeout(
+        connect=10,
+        read=20,
+        write=10,
+        pool=10,
+    )
+
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            # Secret hanya digunakan dari backend untuk membuka
+            # percakapan. Secret tidak dikirim ke browser.
+            start_response = client.post(
+                f"{DIRECT_LINE_BASE_URL}/conversations",
+                headers=_authorization(secret),
+            )
+
+            if start_response.status_code not in (200, 201):
+                raise CopilotClientError(
+                    "Gagal membuka percakapan dengan Copilot Studio. "
+                    f"HTTP {start_response.status_code}."
+                )
+
+            conversation = start_response.json()
+
+            conversation_id = conversation.get(
+                "conversationId"
+            )
+
+            token = conversation.get("token")
+
+            if not conversation_id or not token:
+                raise CopilotClientError(
+                    "Microsoft tidak mengembalikan "
+                    "conversationId atau token."
+                )
+
+            activity_url = (
+                f"{DIRECT_LINE_BASE_URL}/conversations/"
+                f"{conversation_id}/activities"
+            )
+
+            message = {
+                "type": "message",
+                "from": {
+                    "id": user_id,
+                    "name": "CACM User",
+                },
+                "text": prompt,
+                "textFormat": "plain",
+                "locale": "id-ID",
+            }
+
+            send_response = client.post(
+                activity_url,
+                headers=_authorization(token),
+                json=message,
+            )
+
+            if send_response.status_code not in (200, 201, 202):
+                raise CopilotClientError(
+                    "Prompt gagal dikirim ke Copilot Studio. "
+                    f"HTTP {send_response.status_code}."
+                )
+
+            deadline = monotonic() + timeout_seconds
+            watermark: str | None = None
+            received_ids: set[str] = set()
+            bot_messages: list[str] = []
+            last_message_time: float | None = None
+
+            while monotonic() < deadline:
+                params = {}
+
+                if watermark:
+                    params["watermark"] = watermark
+
+                activities_response = client.get(
+                    activity_url,
+                    headers=_authorization(token),
+                    params=params,
+                )
+
+                if activities_response.status_code != 200:
+                    raise CopilotClientError(
+                        "Gagal mengambil jawaban agent. "
+                        f"HTTP {activities_response.status_code}."
+                    )
+
+                payload = activities_response.json()
+                watermark = payload.get(
+                    "watermark",
+                    watermark,
+                )
+
+                for activity in payload.get("activities", []):
+                    activity_id = activity.get("id")
+
+                    if activity_id and activity_id in received_ids:
+                        continue
+
+                    if activity_id:
+                        received_ids.add(activity_id)
+
+                    if activity.get("type") != "message":
+                        continue
+
+                    sender_id = (
+                        activity.get("from", {}).get("id")
+                    )
+
+                    text = activity.get("text")
+
+                    if sender_id == user_id or not text:
+                        continue
+
+                    bot_messages.append(text.strip())
+                    last_message_time = monotonic()
+
+                # Tunggu sebentar untuk memastikan agent sudah
+                # selesai mengirim bagian jawabannya.
+                if (
+                    bot_messages
+                    and last_message_time is not None
+                    and monotonic() - last_message_time >= 1.5
+                ):
+                    return bot_messages[-1]
+
+                sleep(0.75)
+
+    except httpx.RequestError as exc:
+        raise CopilotClientError(
+            "Tidak dapat terhubung ke layanan Microsoft."
+        ) from exc
+
+    raise CopilotClientError(
+        "Agent tidak memberikan jawaban dalam batas waktu."
+    )

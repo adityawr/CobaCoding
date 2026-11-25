@@ -1,0 +1,212 @@
+[
+  {
+    "id": "MOCK-001",
+    "prompt": "Tampilkan semua bank aktif.",
+    "expected_rows": 48,
+    "response": {
+      "status": "DRAF_SQL",
+      "mode": "ANALISIS_BARU",
+      "dialect": "sqlite",
+      "sql": "SELECT id_entitas,nama_entitas,status_entitas FROM master_entitas WHERE id_entitas LIKE 'BANK-%' AND status_entitas='Aktif' ORDER BY id_entitas;",
+      "scenario_id": null,
+      "scenario_version": null,
+      "interpretation": "Daftar bank aktif berdasarkan master entitas.",
+      "assumptions": [
+        "Dataset dummy versi 2.0; seluruh aturan dan nilai sintetis."
+      ],
+      "questions": [],
+      "knowledge_references": [
+        "Metadata dataset dummy v2.0; fixture MOCK-001"
+      ]
+    }
+  },
+  {
+    "id": "MOCK-002",
+    "prompt": "Hitung jumlah pengaduan per sektor.",
+    "expected_rows": 6,
+    "response": {
+      "status": "DRAF_SQL",
+      "mode": "ANALISIS_BARU",
+      "dialect": "sqlite",
+      "sql": "SELECT kode_sektor,COUNT(*) AS jumlah_pengaduan FROM v_pengaduan_lintas_sektor GROUP BY kode_sektor ORDER BY kode_sektor;",
+      "scenario_id": null,
+      "scenario_version": null,
+      "interpretation": "Jumlah kasus pengaduan per sektor tanpa menggabungkan faktor risiko.",
+      "assumptions": [
+        "Dataset dummy versi 2.0; seluruh aturan dan nilai sintetis."
+      ],
+      "questions": [],
+      "knowledge_references": [
+        "Metadata dataset dummy v2.0; fixture MOCK-002"
+      ]
+    }
+  },
+  {
+    "id": "MOCK-003",
+    "prompt": "Tampilkan entitas yang terlambat atau belum menyampaikan laporan semester I 2026 pada tanggal acuan.",
+    "expected_rows": 204,
+    "response": {
+      "status": "DRAF_SQL",
+      "mode": "ANALISIS_BARU",
+      "dialect": "sqlite",
+      "sql": "SELECT id_entitas,nama_entitas,status_ketepatan FROM v_status_pelaporan WHERE id_periode='PER-002' AND status_ketepatan IN ('Terlambat','Belum Dilaporkan - Lewat Tenggat') ORDER BY id_entitas;",
+      "scenario_id": null,
+      "scenario_version": null,
+      "interpretation": "Laporan semester I 2026 yang terlambat atau belum disampaikan pada tanggal acuan 13 Oktober 2026.",
+      "assumptions": [
+        "Dataset dummy versi 2.0; seluruh aturan dan nilai sintetis."
+      ],
+      "questions": [],
+      "knowledge_references": [
+        "Metadata dataset dummy v2.0; fixture MOCK-003"
+      ]
+    }
+  },
+  {
+    "id": "MOCK-004",
+    "prompt": "Tampilkan bank berisiko tinggi semester I 2026 dan jumlah pengaduannya selama Agustus sampai September 2026.",
+    "expected_rows": 16,
+    "response": {
+      "status": "DRAF_SQL",
+      "mode": "ANALISIS_BARU",
+      "dialect": "sqlite",
+      "sql": "WITH p AS (SELECT id_entitas,COUNT(*) AS jumlah_pengaduan FROM pengaduan_konsumen WHERE tanggal_pengaduan>='2026-08-01' AND tanggal_pengaduan<'2026-10-01' GROUP BY id_entitas) SELECT e.id_entitas,e.nama_entitas,r.tingkat_risiko,p.jumlah_pengaduan FROM faktor_risiko_perbankan r JOIN master_entitas e ON e.id_entitas=r.id_entitas JOIN p ON p.id_entitas=r.id_entitas WHERE r.id_periode='PER-002' AND r.tingkat_risiko='Tinggi' ORDER BY e.id_entitas;",
+      "scenario_id": null,
+      "scenario_version": null,
+      "interpretation": "Bank dengan kategori Tinggi semester I 2026 yang memiliki pengaduan pada Agustus-September. Agregasi pengaduan dilakukan sebelum join.",
+      "assumptions": [
+        "Dataset dummy versi 2.0; seluruh aturan dan nilai sintetis."
+      ],
+      "questions": [],
+      "knowledge_references": [
+        "Metadata dataset dummy v2.0; fixture MOCK-004"
+      ]
+    }
+  },
+  {
+    "id": "MOCK-005",
+    "prompt": "Tampilkan perusahaan asuransi berisiko tinggi pada semester I 2026.",
+    "expected_rows": 16,
+    "response": {
+      "status": "DRAF_SQL",
+      "mode": "ANALISIS_BARU",
+      "dialect": "sqlite",
+      "sql": "SELECT e.id_entitas,e.nama_entitas,r.rasio_rbc_persen,r.rasio_klaim_persen,r.tingkat_risiko FROM faktor_risiko_asuransi r JOIN master_entitas e ON e.id_entitas=r.id_entitas WHERE r.id_periode='PER-002' AND r.tingkat_risiko='Tinggi' ORDER BY e.id_entitas;",
+      "scenario_id": null,
+      "scenario_version": null,
+      "interpretation": "Perusahaan asuransi dengan kategori risiko Tinggi, tanpa menafsirkan rasio sebagai ambang resmi.",
+      "assumptions": [
+        "Dataset dummy versi 2.0; seluruh aturan dan nilai sintetis."
+      ],
+      "questions": [],
+      "knowledge_references": [
+        "Metadata dataset dummy v2.0; fixture MOCK-005"
+      ]
+    }
+  },
+  {
+    "id": "MOCK-006",
+    "prompt": "Tampilkan pembayaran duplikat.",
+    "expected_rows": null,
+    "response": {
+      "status": "PERLU_KLARIFIKASI",
+      "mode": "BELUM_DITENTUKAN",
+      "dialect": "sqlite",
+      "sql": null,
+      "scenario_id": null,
+      "scenario_version": null,
+      "interpretation": "Dataset tidak memiliki tabel pembayaran atau definisi duplikasi pembayaran.",
+      "assumptions": [],
+      "questions": [
+        "Apakah Anda bermaksud duplikasi transaksi pada transaksi_anomali, atau akan menyediakan tabel pembayaran dan kunci duplikasinya?"
+      ],
+      "knowledge_references": [
+        "Metadata dataset dummy v2.0"
+      ]
+    }
+  },
+  {
+    "id": "MOCK-007",
+    "prompt": "Cari entitas yang paling berisiko.",
+    "expected_rows": null,
+    "response": {
+      "status": "PERLU_KLARIFIKASI",
+      "mode": "BELUM_DITENTUKAN",
+      "dialect": "sqlite",
+      "sql": null,
+      "scenario_id": null,
+      "scenario_version": null,
+      "interpretation": "Peringkat risiko lintas sektor membutuhkan indikator dan periode yang sebanding.",
+      "assumptions": [],
+      "questions": [
+        "Periode dan sektor mana yang dimaksud, serta indikator apa yang dipakai untuk menentukan paling berisiko?"
+      ],
+      "knowledge_references": [
+        "Metadata dataset dummy v2.0"
+      ]
+    }
+  },
+  {
+    "id": "MOCK-008",
+    "prompt": "Tampilkan laporan yang terlambat.",
+    "expected_rows": null,
+    "response": {
+      "status": "PERLU_KLARIFIKASI",
+      "mode": "BELUM_DITENTUKAN",
+      "dialect": "sqlite",
+      "sql": null,
+      "scenario_id": null,
+      "scenario_version": null,
+      "interpretation": "Periode laporan dan tanggal acuan belum ditentukan.",
+      "assumptions": [],
+      "questions": [
+        "Periode mana dan tanggal acuan apa yang dipakai untuk menilai keterlambatan?"
+      ],
+      "knowledge_references": [
+        "Metadata dataset dummy v2.0"
+      ]
+    }
+  },
+  {
+    "id": "MOCK-009",
+    "prompt": "Analisis pengaduan konsumen.",
+    "expected_rows": null,
+    "response": {
+      "status": "PERLU_KLARIFIKASI",
+      "mode": "BELUM_DITENTUKAN",
+      "dialect": "sqlite",
+      "sql": null,
+      "scenario_id": null,
+      "scenario_version": null,
+      "interpretation": "Tujuan analisis dan periode pengaduan belum ditentukan.",
+      "assumptions": [],
+      "questions": [
+        "Apakah Anda ingin jumlah per sektor, pengaduan terbuka, atau pengaduan melewati tenggat? Untuk periode mana?"
+      ],
+      "knowledge_references": [
+        "Metadata dataset dummy v2.0"
+      ]
+    }
+  },
+  {
+    "id": "MOCK-010",
+    "prompt": "Tampilkan bank dengan NPL tinggi.",
+    "expected_rows": null,
+    "response": {
+      "status": "PERLU_KLARIFIKASI",
+      "mode": "BELUM_DITENTUKAN",
+      "dialect": "sqlite",
+      "sql": null,
+      "scenario_id": null,
+      "scenario_version": null,
+      "interpretation": "Ambang tinggi dan periode rasio NPL belum ditentukan.",
+      "assumptions": [],
+      "questions": [
+        "Berapa ambang rasio NPL dalam persen dan periode penilaian yang digunakan?"
+      ],
+      "knowledge_references": [
+        "Metadata dataset dummy v2.0"
+      ]
+    }
+  }
+]

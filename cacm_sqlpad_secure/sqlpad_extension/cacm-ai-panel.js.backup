@@ -1,0 +1,427 @@
+(() => {
+    'use strict';
+    if (document.getElementById('cacm-ai-extension')) return;
+    const host = document.createElement('div');
+    host.id = 'cacm-ai-extension';
+    host.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:10000';
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = `
+  <style>
+  :host {
+    font: 14px system-ui, sans-serif;
+    color: #20304b
+  }
+
+  * {
+    box-sizing: border-box
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit
+  }
+
+  button {
+    cursor: pointer;
+    border: 1px solid #b6c7df;
+    border-radius: 7px;
+    padding: 9px 12px;
+    background: white;
+    color: #20304b
+  }
+
+  button:disabled {
+    opacity: .5;
+    cursor: wait
+  }
+
+  #toggle,
+  .primary {
+    background: #d20f0f;
+    color: white;
+    border-color: #f4f5f7
+  }
+
+  #toggle {
+    box-shadow: 0 3px 15px #0003
+  }
+
+  #panel {
+    position: absolute;
+    bottom: 52px;
+    right: 0;
+    width: min(460px, calc(100vw - 30px));
+    max-height: calc(100vh - 100px);
+    overflow: auto;
+    background: white;
+    border: 1px solid #b6c7df;
+    border-radius: 12px;
+    box-shadow: 0 10px 40px #0003;
+    padding: 18px
+  }
+
+  #panel[hidden] {
+    display: none
+  }
+
+  h2 {
+    font-size: 18px;
+    margin: 0
+  }
+
+  h3 {
+    font-size: 14px;
+    margin: 14px 0 6px
+  }
+
+  p {
+    font-size: 13px;
+    line-height: 1.5;
+    margin: 8px 0;
+    color: #526783
+  }
+
+  label {
+    display: block;
+    font-weight: 600;
+    font-size: 13px;
+    margin: 12px 0 5px
+  }
+
+  select,
+  input,
+  textarea {
+    width: 100%;
+    padding: 9px;
+    border: 1px solid #c4d0e0;
+    border-radius: 6px
+  }
+
+  textarea {
+    min-height: 95px;
+    resize: vertical
+  }
+
+  .row {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px
+  }
+
+  .notice {
+    padding: 10px;
+    background: #edf4ff;
+    border-radius: 6px;
+    font-size: 13px;
+    white-space: pre-wrap;
+    line-height: 1.5
+  }
+
+  .error {
+    background: #fff0f0;
+    color: #9d2525
+  }
+
+  .ok {
+    background: #eaf6ef;
+    color: #175e37
+  }
+
+  ul {
+    font-size: 13px;
+    line-height: 1.6;
+    padding-left: 20px
+  }
+
+  pre {
+    max-height: 220px;
+    overflow: auto;
+    font: 12px/1.5 monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: #f3f5f9;
+    padding: 10px
+  }
+
+  summary {
+    font-size: 13px;
+    cursor: pointer;
+    margin-top: 12px
+  }
+
+  .tag {
+    font-size: 11px;
+    letter-spacing: .03em;
+    color: #6b7990
+  }
+
+  .divider {
+    border-top: 1px solid #e1e7ef;
+    margin-top: 12px;
+    padding-top: 8px
+  }
+
+  .table-wrap {
+    max-height: 240px;
+    overflow: auto;
+    border: 1px solid #d8e0eb;
+    border-radius: 6px
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 11px
+  }
+
+  th,
+  td {
+    border-bottom: 1px solid #e5eaf1;
+    padding: 6px;
+    text-align: left;
+    white-space: nowrap
+  }
+
+  th {
+    position: sticky;
+    top: 0;
+    background: #eef3f9
+  }
+
+  td {
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis
+  }
+
+  .security {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    font-size: 12px
+  }
+
+  .security span {
+    background: #f3f5f9;
+    padding: 7px;
+    border-radius: 5px
+  }
+</style>
+<button id="toggle" type="button">✦ Prompt AI · Piloting</button>
+<section id="panel" hidden aria-label="Panel prompt AI simulasi">
+  <h2>CACM SQL Assistant</h2>
+  <p class="tag">10 FIXTURE · AST VALIDATION · READ-ONLY SQLITE</p>
+  <p>Query draf diperiksa melalui AST, dibatasi 200 baris, dijalankan read-only maksimal 5 detik, dan hasil preview
+    dimasking sebelum query dibuka di editor SQLPad.</p>
+  <label for="gateway">Gateway API</label><input id="gateway" value="/cacm-api" readonly>
+  <div class="row"><button id="load" type="button">Muat contoh dan koneksi</button></div>
+  <label for="connection">Koneksi SQLite</label><select id="connection">
+    <option value="">Muat koneksi setelah login SQLPad</option>
+  </select>
+  <label for="samples">Contoh prompt</label><select id="samples">
+    <option value="">Pilih contoh setelah dimuat</option>
+  </select>
+  <label for="prompt">Permintaan analisis</label><textarea id="prompt"
+    placeholder="Pilih salah satu contoh atau tulis prompt..."></textarea>
+  <div class="row"><button id="send" class="primary" type="button" disabled>Validasi & preview aman</button><button
+      id="close" type="button">Tutup</button></div>
+  <p>Model AI masih berupa fixture. Middleware melakukan secure preview; tombol Run SQLPad tetap manual dan koneksi
+    SQLPad tetap read-only.</p>
+  <div id="status" class="notice" role="status" aria-live="polite">Login SQLPad, lalu muat contoh dan koneksi.</div>
+  <div id="details"></div>
+  <details>
+    <summary>JSON respons middleware</summary>
+    <pre id="json">Belum tersedia.</pre>
+  </details>
+</section>`;
+    document.body.append(host);
+    const $ = id => root.getElementById(id);
+    const LAST = 'cacm-mock-last-v2';
+    let samples = [],
+        busy = false,
+        changed = false;
+
+    function message(text, kind = '') {
+        $('status').textContent = text;
+        $('status').className = 'notice ' + kind;
+    }
+
+    function gateway() {
+      return '/cacm-api';
+    }
+    async function fetchJSON(url, options = {}) { const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 90000); try { const res = await fetch(url, {...options, signal: ctl.signal }); const txt = await res.text(); let data; try { data = JSON.parse(txt); } catch { throw new Error('Server tidak mengembalikan JSON; periksa alamat dan login.'); } if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + JSON.stringify(data.detail || data.title || data)); return data; } finally { clearTimeout(timer); } }
+
+    function showResponse(data) {
+        $('json').textContent = JSON.stringify(data, null, 2);
+        $('details').replaceChildren();
+        const a = data.agent_response;
+        const h = document.createElement('h3');
+        h.textContent = 'Interpretasi';
+        const p = document.createElement('p');
+        p.textContent = a.interpretation;
+        $('details').append(h, p);
+        if (a.questions.length) {
+            const q = document.createElement('h3');
+            q.textContent = 'Pertanyaan klarifikasi';
+            const ul = document.createElement('ul');
+            for (const t of a.questions) {
+                const li = document.createElement('li');
+                li.textContent = t;
+                ul.append(li);
+            }
+            $('details').append(q, ul);
+        }
+        if (data.sql_validation === 'passed') {
+            const title = document.createElement('h3');
+            title.textContent = 'Kontrol middleware';
+            const grid = document.createElement('div');
+            grid.className = 'security';
+            const checks = [
+                ['AST', 'Lolos'],
+                ['Eksekusi', data.execution_status],
+                ['Limit', String(data.row_limit) + ' baris'],
+                ['Masking', (data.masked_columns || []).length ? data.masked_columns.join(', ') : 'tidak terdeteksi']
+            ];
+            for (const pair of checks) {
+                const s = document.createElement('span');
+                s.textContent = pair[0] + ': ' + pair[1];
+                grid.append(s);
+            }
+            $('details').append(title, grid);
+            const refs = document.createElement('p');
+            refs.textContent = 'Tabel: ' + (data.referenced_tables || []).join(', ');
+            $('details').append(refs);
+        }
+        if (data.preview && Array.isArray(data.preview.rows)) {
+            const title = document.createElement('h3');
+            title.textContent = 'Preview aman (' + data.preview.row_count + ' baris, ' + data.preview.duration_ms + ' ms)';
+            const wrap = document.createElement('div');
+            wrap.className = 'table-wrap';
+            const table = document.createElement('table');
+            const thead = document.createElement('thead');
+            const trh = document.createElement('tr');
+            for (const c of data.preview.columns) {
+                const th = document.createElement('th');
+                th.textContent = c;
+                trh.append(th);
+            }
+            thead.append(trh);
+            table.append(thead);
+            const tbody = document.createElement('tbody');
+            for (const row of data.preview.rows.slice(0, 20)) {
+                const tr = document.createElement('tr');
+                for (const c of data.preview.columns) {
+                    const td = document.createElement('td');
+                    td.textContent = row[c] === null ? 'NULL' : String(row[c]);
+                    tr.append(td);
+                }
+                tbody.append(tr);
+            }
+            table.append(tbody);
+            wrap.append(table);
+            $('details').append(title, wrap);
+            if (data.preview.rows.length > 20) {
+                const note = document.createElement('p');
+                note.textContent = 'Panel menampilkan 20 baris pertama; respons middleware tetap mengikuti batas ' + data.row_limit + ' baris.';
+                $('details').append(note);
+            }
+        }
+        if (data.expected_rows !== null && data.expected_rows !== undefined) {
+            const e = document.createElement('p');
+            e.textContent = 'Hasil acuan fixture pada dataset v2.0: ' + data.expected_rows + ' baris. Preview dapat terpotong oleh batas middleware.';
+            $('details').append(e);
+        }
+    }
+
+    function option(select, value, text) {
+        const o = document.createElement('option');
+        o.value = value;
+        o.textContent = text;
+        select.append(o);
+    }
+    async function load() {
+        $('load').disabled = true;
+        message('Memuat contoh prompt dan koneksi SQLPad…');
+        try {
+            const [s, c] = await Promise.all([fetchJSON(gateway() + '/api/scenarios'), fetchJSON('/api/connections', { credentials: 'same-origin' })]);
+            if (!Array.isArray(s) || !Array.isArray(c)) throw new Error('Format daftar contoh prompt atau koneksi SQLPad tidak sesuai.');
+            samples = s;
+            $('samples').replaceChildren();
+            option($('samples'), '', 'Pilih contoh prompt atau tulis sendiri');
+            for (const x of s) option($('samples'), x.id, (x.expected_status === 'DRAF_SQL' ? 'SQL · ' : 'Tanya · ') + x.prompt);
+            const sqlite = c.filter(x => x.driver === 'sqlite');
+            $('connection').replaceChildren();
+            for (const x of sqlite) option($('connection'), x.id, x.name);
+            if (!sqlite.length) throw new Error('Tidak ada koneksi SQLite yang bisa diakses akun ini.');
+            if (sqlite.some(x => x.id === 'dummy')) $('connection').value = 'dummy';
+            $('send').disabled = false;
+            message('Siap. Query akan divalidasi dan dipreview secara read-only sebelum disimpan.', 'ok');
+        } catch (e) {
+            $('send').disabled = true;
+            message(e.message, 'error');
+        } finally { $('load').disabled = false; }
+    }
+    $('toggle').onclick = () => { $('panel').hidden = !$('panel').hidden; };
+    $('close').onclick = () => { $('panel').hidden = true; };
+    $('load').onclick = load;
+    $('samples').onchange = () => {
+        const s = samples.find(x => x.id === $('samples').value);
+        if (s) $('prompt').value = s.prompt;
+        changed = true;
+    };
+    $('prompt').oninput = () => { changed = true; };
+    $('connection').onchange = () => { changed = true; };
+    $('gateway').oninput = () => {
+        changed = true;
+        $('send').disabled = true;
+    };
+    $('send').onclick = async() => {
+        if (busy) return;
+        const prompt = $('prompt').value.trim();
+        const connectionId = $('connection').value;
+        if (!prompt || !connectionId) { message('Isi prompt dan pilih koneksi SQLite.', 'error'); return; }
+        busy = true;
+        changed = false;
+        $('send').disabled = true;
+        message('Simulasi agent memproses prompt…');
+        $('details').replaceChildren();
+        $('json').textContent = 'Menunggu respons.';
+        try {
+            const data = await fetchJSON(gateway() + '/api/copilot-query', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt }) });
+            if (changed) throw new Error('Input berubah selama permintaan. Kirim ulang agar draf sesuai input terbaru.');
+            showResponse(data);
+            if (!['mock_fixture', 'copilot_studio'].includes(data.source) ||
+                data.contract_validation !== 'passed' ||
+                typeof data.sqlpad_query_text !== 'string'
+            ) throw new Error('Kontrak secure gateway tidak sesuai.');
+            //if(data.source!=='mock_fixture'||data.contract_validation!=='passed'||typeof data.sqlpad_query_text!=='string')throw new Error('Kontrak secure gateway tidak sesuai.');
+            if (
+                data.ready_for_editor &&
+                data.sql_validation !== 'passed'
+            )
+                throw new Error(
+                    'Query belum lolos validasi keamanan middleware.'
+                );
+            // Saving a query uses /api/queries, NOT the execution endpoint /api/batches.
+            const q = await fetchJSON('/api/queries', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: (data.ready_for_editor ? '[SECURE PILOT] ' : '[KLARIFIKASI] ') + prompt.slice(0, 100), connectionId, queryText: data.sqlpad_query_text, tags: ['cacm-secure-pilot'] }) });
+            if (!q.id) throw new Error('SQLPad tidak mengembalikan ID query tersimpan.');
+            try { sessionStorage.setItem(LAST, JSON.stringify({ prompt, data, queryId: q.id })); } catch {}
+            message(data.ready_for_editor ? 'Secure preview berhasil. Membuka editor SQLPad…' : 'Klarifikasi tersimpan sebagai komentar. Membuka editor SQLPad…', 'ok');
+            location.assign('/queries/' + encodeURIComponent(q.id));
+        } catch (e) { message('Tidak membuka editor: ' + e.message, 'error'); } finally {
+            busy = false;
+            $('send').disabled = false;
+        }
+    };
+    try {
+        const last = JSON.parse(sessionStorage.getItem(LAST) || 'null');
+        if (last && location.pathname === '/queries/' + encodeURIComponent(last.queryId)) {
+            $('panel').hidden = false;
+            $('prompt').value = last.prompt;
+            showResponse(last.data);
+            message(last.data.ready_for_editor ? 'SQL yang sudah dibatasi berada di editor. Preview middleware berhasil; Run SQLPad tetap manual.' : 'Klarifikasi sudah berada di editor sebagai komentar. Tidak ada statement SQL yang dihasilkan.', last.data.ready_for_editor ? 'ok' : '');
+        }
+    } catch {}
+})();

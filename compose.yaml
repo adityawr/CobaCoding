@@ -1,0 +1,20 @@
+services:
+  sqlpad:
+    image: sqlpad/sqlpad:7.4.3
+    platform: linux/amd64
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      SQLPAD_ADMIN: "adit@localhost"
+      SQLPAD_ADMIN_PASSWORD: "${SQLPAD_LOCAL_PASSWORD:?Isi password pada file .env}"
+      SQLPAD_CONNECTIONS__dummy__name: "CACM Dummy SQLite"
+      SQLPAD_CONNECTIONS__dummy__driver: "sqlite"
+      SQLPAD_CONNECTIONS__dummy__filename: "/db/cacm_supervision_enterprise.db"
+      SQLPAD_CONNECTIONS__dummy__readonly: "true"
+      SQLPAD_DEFAULT_CONNECTION_ID: "dummy"
+    volumes:
+      - sqlpad-data:/var/lib/sqlpad
+      - ./sqlpad-db:/db:ro
+
+volumes:
+  sqlpad-data:

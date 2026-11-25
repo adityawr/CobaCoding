@@ -1,0 +1,4 @@
+autosync.sh
+autosync.log
+.env
+node_modules/

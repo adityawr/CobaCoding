@@ -1,0 +1,649 @@
+"""CACM secure pilot gateway.
+
+The mock agent is deterministic. Every draft still passes through the same
+security pipeline intended for a future LLM: JSON contract, SQL AST parsing,
+table allow-list, row cap, read-only database execution, timeout, and masking.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+from threading import BoundedSemaphore
+from time import monotonic
+from typing import Annotated, Any, Literal
+from uuid import uuid4
+import json
+import logging
+import os
+import re
+import sqlite3
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlglot import exp, parse
+from sqlglot.errors import ParseError
+from copilot_client import CopilotClientError, ask_copilot
+
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def env_bool(name: str, default: bool) -> bool:
+    return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
+
+
+DB_PATH = Path(os.getenv("SQLITE_DB_PATH", "/db/cacm_supervision_enterprise.db"))
+DB_DIALECT = os.getenv("DB_DIALECT", "sqlite").strip().casefold()
+POLICY_PATH = Path(os.getenv("QUERY_POLICY_PATH", str(BASE_DIR / "query_policy.json")))
+MAX_ROWS = int(os.getenv("MAX_ROWS", "200"))
+QUERY_TIMEOUT_SECONDS = float(os.getenv("QUERY_TIMEOUT_SECONDS", "5"))
+MAX_CONCURRENT_QUERIES = int(os.getenv("MAX_CONCURRENT_QUERIES", "2"))
+AUTO_EXECUTE_DRAFTS = env_bool("AUTO_EXECUTE_DRAFTS", True)
+COPILOT_ENABLED = env_bool("COPILOT_ENABLED", False)
+
+if not 1 <= MAX_ROWS <= 1000:
+    raise RuntimeError("MAX_ROWS harus berada di antara 1 dan 1000.")
+if not 0.1 <= QUERY_TIMEOUT_SECONDS <= 30:
+    raise RuntimeError("QUERY_TIMEOUT_SECONDS harus berada di antara 0.1 dan 30.")
+if not 1 <= MAX_CONCURRENT_QUERIES <= 10:
+    raise RuntimeError("MAX_CONCURRENT_QUERIES harus berada di antara 1 dan 10.")
+
+POLICY = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
+ALLOWED_TABLES = {item.casefold() for item in POLICY["allowed_tables"]}
+ALLOWED_SCHEMAS = {item.casefold() for item in POLICY.get("allowed_schemas", [])}
+SENSITIVE_COLUMNS = {item.casefold() for item in POLICY.get("sensitive_output_columns", [])}
+SENSITIVE_FRAGMENTS = tuple(item.casefold() for item in POLICY.get("sensitive_name_fragments", []))
+
+BLOCKED_FUNCTIONS = {
+    "load_extension", "readfile", "writefile", "shell", "openrowset",
+    "openquery", "opendatasource", "xp_cmdshell", "dblink", "pg_read_file",
+    "pg_ls_dir", "sleep", "pg_sleep", "benchmark",
+}
+BLOCKED_NODE_KEYS = {
+    "insert", "update", "delete", "merge", "create", "drop", "alter",
+    "command", "transaction", "commit", "rollback", "grant", "revoke",
+    "use", "set", "pragma", "attach", "detach", "copy", "load_data",
+    "execute", "into", "lock", "parameter", "sessionparameter",
+}
+
+EMAIL_RE = re.compile(
+    r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"
+)
+IP_RE = re.compile(
+    r"\b(?:\d{1,3}\.){3}\d{1,3}\b"
+)
+LONG_ID_RE = re.compile(
+    r"(?<!\d)\d{16}(?!\d)"
+)
+SQL_CODE_BLOCK_RE = re.compile(
+    r"```(?:sql|sqlite|tsql)?\s*(.*?)\s*```",
+    re.IGNORECASE | re.DOTALL,
+)
+
+logger = logging.getLogger("cacm.security")
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
+query_slots = BoundedSemaphore(MAX_CONCURRENT_QUERIES)
+
+
+class SecurityViolation(Exception):
+    def __init__(self, code: str, internal_detail: str):
+        super().__init__(internal_detail)
+        self.code = code
+        self.internal_detail = internal_detail
+
+
+class QueryTimedOut(Exception):
+    pass
+
+
+class AgentResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    status: Literal["DRAF_SQL", "PERLU_KLARIFIKASI", "JAWABAN_METADATA", "DI_LUAR_CAKUPAN"]
+    mode: Literal["ANALISIS_BARU", "SKENARIO_DISETUJUI", "BELUM_DITENTUKAN"]
+    dialect: Literal["sqlite", "tsql"]
+    sql: Annotated[str, Field(min_length=1, max_length=50_000)] | None
+    scenario_id: str | None
+    scenario_version: str | None
+    interpretation: Annotated[str, Field(min_length=1, max_length=10_000)]
+    assumptions: list[str]
+    questions: list[str]
+    knowledge_references: list[str]
+
+    @model_validator(mode="after")
+    def consistency(self) -> "AgentResponse":
+        if self.status == "DRAF_SQL":
+            if not self.sql or self.mode == "BELUM_DITENTUKAN" or self.questions:
+                raise ValueError("Draf membutuhkan SQL, mode pasti, dan tanpa klarifikasi tertunda.")
+        elif self.sql is not None:
+            raise ValueError("Respons selain draf harus memiliki sql=null.")
+        if self.status == "PERLU_KLARIFIKASI" and not self.questions:
+            raise ValueError("Klarifikasi membutuhkan pertanyaan.")
+        if (self.scenario_id is None) != (self.scenario_version is None):
+            raise ValueError("ID dan versi skenario harus berpasangan.")
+        if self.mode == "SKENARIO_DISETUJUI":
+            if not self.scenario_id or self.scenario_id.startswith(("SYN-", "MOCK-")):
+                raise ValueError("Skenario simulasi bukan persetujuan organisasi.")
+        return self
+
+
+class PromptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    prompt: Annotated[str, Field(min_length=1, max_length=4_000)]
+
+
+class RawQueryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    query: Annotated[str, Field(min_length=1, max_length=50_000)]
+    dialect: Literal["sqlite"] = "sqlite"
+
+
+SAMPLES = json.loads((BASE_DIR / "mock_samples.json").read_text(encoding="utf-8"))
+
+
+def audit(event: str, **fields: Any) -> None:
+    payload = {
+        "event": event,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        **fields,
+    }
+    logger.info(json.dumps(payload, ensure_ascii=False, default=str))
+
+
+def normalized(text: str) -> str:
+    SQL_CODE_BLOCK_RE = re.compile(
+    r"```(?:sql)?\s*(.*?)\s*```",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def adapt_copilot_response(raw_text: str) -> AgentResponse:
+    text = raw_text.strip()
+
+    # Pilihan pertama: agent sudah mengembalikan JSON resmi.
+    json_text = text
+
+    if json_text.startswith("```json"):
+        json_text = re.sub(
+            r"^```json\s*",
+            "",
+            json_text,
+            flags=re.IGNORECASE,
+        )
+        json_text = re.sub(
+            r"\s*```$",
+            "",
+            json_text,
+        )
+
+    try:
+        return AgentResponse.model_validate_json(json_text)
+    except Exception:
+        pass
+
+    # Adapter sementara untuk format Markdown agent saat ini.
+    sql_match = SQL_CODE_BLOCK_RE.search(text)
+
+    if sql_match:
+        sql = sql_match.group(1).strip()
+
+        explanation = SQL_CODE_BLOCK_RE.sub(
+            "",
+            text,
+        ).strip()
+
+        if not explanation:
+            explanation = (
+                "Agent menghasilkan usulan query SQL."
+            )
+
+        return AgentResponse(
+            status="DRAF_SQL",
+            mode="ANALISIS_BARU",
+            dialect=DB_DIALECT,
+            sql=sql,
+            scenario_id=None,
+            scenario_version=None,
+            interpretation=explanation[:10_000],
+            assumptions=[
+                "Respons agent masih menggunakan adapter Markdown."
+            ],
+            questions=[],
+            knowledge_references=[],
+        )
+
+    # Kalau agent tidak menghasilkan SQL, perlakukan sebagai
+    # klarifikasi dan jangan jalankan apa pun.
+    return AgentResponse(
+        status="PERLU_KLARIFIKASI",
+        mode="BELUM_DITENTUKAN",
+        dialect=DB_DIALECT,
+        sql=None,
+        scenario_id=None,
+        scenario_version=None,
+        interpretation=text[:10_000] or (
+            "Agent tidak mengembalikan jawaban."
+        ),
+        assumptions=[],
+        questions=[
+            "Agent tidak menghasilkan blok SQL yang dapat diproses."
+        ],
+        knowledge_references=[],
+    )
+    return " ".join(text.casefold().split()).rstrip(".!?")
+
+
+def _table_references(tree: exp.Expression) -> list[str]:
+    cte_names = {cte.alias_or_name.casefold() for cte in tree.find_all(exp.CTE)}
+    references: set[str] = set()
+    for table in tree.find_all(exp.Table):
+        name = table.name.casefold()
+        schema = table.db.casefold() if table.db else ""
+        catalog = table.catalog.casefold() if table.catalog else ""
+        if not name:
+            raise SecurityViolation("INVALID_TABLE", "Table expression tanpa nama.")
+        if not schema and not catalog and name in cte_names:
+            continue
+        if catalog:
+            raise SecurityViolation("CROSS_DATABASE", f"Cross-database reference: {catalog}.{schema}.{name}")
+        if schema and ALLOWED_SCHEMAS and schema not in ALLOWED_SCHEMAS:
+            raise SecurityViolation("SCHEMA_NOT_ALLOWED", f"Schema tidak diizinkan: {schema}")
+        key = f"{schema}.{name}" if schema else name
+        if key not in ALLOWED_TABLES and name not in ALLOWED_TABLES:
+            raise SecurityViolation("TABLE_NOT_ALLOWED", f"Tabel tidak diizinkan: {key}")
+        references.add(key)
+    if not references:
+        raise SecurityViolation("TABLE_REQUIRED", "Query data wajib mereferensikan tabel yang diizinkan.")
+    return sorted(references)
+
+
+def _validate_nodes(tree: exp.Expression) -> None:
+    if not isinstance(tree, exp.Query):
+        raise SecurityViolation("SELECT_ONLY", f"Root AST bukan query pembacaan: {tree.key}")
+    for node in tree.walk():
+        if node.key.casefold() in BLOCKED_NODE_KEYS:
+            raise SecurityViolation("FORBIDDEN_OPERATION", f"Node AST dilarang: {node.key}")
+        if isinstance(node, exp.Func):
+            function_name = (node.name if isinstance(node, exp.Anonymous) else node.sql_name()).casefold()
+            if function_name in BLOCKED_FUNCTIONS:
+                raise SecurityViolation("FORBIDDEN_FUNCTION", f"Fungsi dilarang: {function_name}")
+    for star in tree.find_all(exp.Star):
+        if not isinstance(star.parent, exp.Count):
+            raise SecurityViolation("SELECT_STAR", "SELECT * tidak diizinkan; pilih kolom yang diperlukan.")
+
+
+def _apply_row_cap(tree: exp.Expression, dialect: str) -> tuple[str, int]:
+    cap = MAX_ROWS
+    limit_node = tree.args.get("limit")
+    if limit_node is not None:
+        literal = limit_node.expression
+        if isinstance(literal, exp.Literal) and literal.is_int:
+            cap = min(int(literal.this), MAX_ROWS)
+        else:
+            raise SecurityViolation("DYNAMIC_LIMIT", "LIMIT/TOP harus berupa bilangan bulat literal.")
+    tree.limit(cap, copy=False)
+    return tree.sql(dialect=dialect, pretty=True, comments=False), cap
+
+
+def _sensitive_output_aliases(tree: exp.Expression) -> set[str]:
+    """Conservatively propagate sensitive column names through aliases and CTEs."""
+    tainted = set(SENSITIVE_COLUMNS)
+    changed = True
+    while changed:
+        changed = False
+        for select in tree.find_all(exp.Select):
+            for projection in select.expressions:
+                source_names = {column.name.casefold() for column in projection.find_all(exp.Column)}
+                output_name = projection.alias_or_name.casefold() if projection.alias_or_name else ""
+                if output_name and source_names & tainted and output_name not in tainted:
+                    tainted.add(output_name)
+                    changed = True
+    top_select = tree if isinstance(tree, exp.Select) else next(tree.find_all(exp.Select), None)
+    if top_select is None:
+        return set()
+    return {
+        projection.alias_or_name.casefold()
+        for projection in top_select.expressions
+        if projection.alias_or_name and projection.alias_or_name.casefold() in tainted
+    }
+
+
+def validate_and_rewrite(raw_sql: str, dialect: str) -> tuple[str, list[str], int, set[str]]:
+    try:
+        statements = [statement for statement in parse(raw_sql, read=dialect) if statement is not None]
+    except ParseError as exc:
+        raise SecurityViolation("PARSE_ERROR", str(exc)) from exc
+    if len(statements) != 1:
+        raise SecurityViolation("SINGLE_STATEMENT_REQUIRED", f"Jumlah statement: {len(statements)}")
+    tree = statements[0]
+    _validate_nodes(tree)
+    references = _table_references(tree)
+    sensitive_outputs = _sensitive_output_aliases(tree)
+    safe_sql, cap = _apply_row_cap(tree, dialect)
+    return safe_sql, references, cap, sensitive_outputs
+
+
+def _sqlite_authorizer(action: int, arg1: str | None, arg2: str | None, _db: str, _trigger: str | None) -> int:
+    denied_actions = {
+        getattr(sqlite3, name)
+        for name in (
+            "SQLITE_INSERT", "SQLITE_UPDATE", "SQLITE_DELETE", "SQLITE_ALTER_TABLE",
+            "SQLITE_DROP_TABLE", "SQLITE_DROP_VIEW", "SQLITE_DROP_INDEX",
+            "SQLITE_CREATE_TABLE", "SQLITE_CREATE_VIEW", "SQLITE_CREATE_INDEX",
+            "SQLITE_ATTACH", "SQLITE_DETACH", "SQLITE_PRAGMA", "SQLITE_TRANSACTION",
+        )
+        if hasattr(sqlite3, name)
+    }
+    if action in denied_actions:
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_READ and arg1:
+        table = arg1.casefold()
+        if table.startswith("sqlite_") or table not in ALLOWED_TABLES:
+            return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_FUNCTION and arg2 and arg2.casefold() in BLOCKED_FUNCTIONS:
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
+def _is_sensitive_name(column: str) -> bool:
+    folded = column.casefold()
+    return folded in SENSITIVE_COLUMNS or any(fragment in folded for fragment in SENSITIVE_FRAGMENTS)
+
+
+def _sanitize_value(value: Any, sensitive_column: bool) -> Any:
+    if value is None:
+        return None
+    if sensitive_column:
+        return "[REDACTED]"
+    if isinstance(value, str) and (EMAIL_RE.search(value) or IP_RE.search(value) or LONG_ID_RE.search(value)):
+        return "[REDACTED]"
+    return value
+
+
+def sanitize_rows(
+    columns: list[str], rows: list[dict[str, Any]], sensitive_aliases: set[str] | None = None
+) -> tuple[list[dict[str, Any]], list[str]]:
+    aliases = sensitive_aliases or set()
+    sensitive = {column for column in columns if _is_sensitive_name(column) or column.casefold() in aliases}
+    cleaned = [
+        {column: _sanitize_value(row.get(column), column in sensitive) for column in columns}
+        for row in rows
+    ]
+    return cleaned, sorted(sensitive)
+
+
+def execute_sqlite(safe_sql: str) -> tuple[list[str], list[dict[str, Any]], float]:
+    if not DB_PATH.is_file():
+        raise RuntimeError("Database pilot tidak ditemukan.")
+    started = monotonic()
+    deadline = started + QUERY_TIMEOUT_SECONDS
+    uri = f"file:{DB_PATH.as_posix()}?mode=ro&immutable=1"
+    connection = sqlite3.connect(uri, uri=True, timeout=1, check_same_thread=False)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA query_only = ON")
+        connection.execute("PRAGMA trusted_schema = OFF")
+        connection.set_authorizer(_sqlite_authorizer)
+        connection.set_progress_handler(lambda: 1 if monotonic() >= deadline else 0, 1_000)
+        cursor = connection.execute(safe_sql)
+        records = cursor.fetchmany(MAX_ROWS + 1)
+        columns = [description[0] for description in (cursor.description or [])]
+        rows = [dict(record) for record in records[:MAX_ROWS]]
+        return columns, rows, round((monotonic() - started) * 1_000, 2)
+    except sqlite3.OperationalError as exc:
+        if "interrupted" in str(exc).casefold() or monotonic() >= deadline:
+            raise QueryTimedOut from exc
+        raise RuntimeError("Eksekusi database gagal.") from exc
+    finally:
+        connection.set_progress_handler(None, 0)
+        connection.close()
+
+
+def comment_text(response: AgentResponse) -> str:
+    lines = [
+        "SIMULASI AI — bukan model nyata.",
+        "Status: " + response.status,
+        "Interpretasi: " + response.interpretation,
+    ]
+    lines.extend("Pertanyaan: " + question for question in response.questions)
+    if not response.questions:
+        lines.append("Tidak ada SQL yang dihasilkan.")
+    return "\n".join("-- " + line for text in lines for line in text.splitlines())
+
+
+def process_agent_response(response: AgentResponse, sample: dict[str, Any] | None = None) -> dict[str, Any]:
+    request_id = str(uuid4())
+    base: dict[str, Any] = {
+        "request_id": request_id,
+        "received_at": datetime.now(timezone.utc).isoformat(),
+        "source": "mock_fixture",
+        "contract_validation": "passed",
+        "sql_validation": "not_performed",
+        "execution_status": "not_performed",
+        "result_verification": "not_performed",
+        "execution_allowed": False,
+        "ready_for_editor": False,
+        "row_limit": MAX_ROWS,
+        "referenced_tables": [],
+        "masked_columns": [],
+        "preview": None,
+        "agent_response": response.model_dump(),
+        "expected_rows": sample.get("expected_rows") if sample else None,
+    }
+    if response.status != "DRAF_SQL":
+        base.update(
+            display_message="Perlu klarifikasi. Editor baru hanya berisi komentar.",
+            sqlpad_query_text=comment_text(response),
+        )
+        audit("query_not_executed", request_id=request_id, reason=response.status)
+        return base
+
+    assert response.sql is not None
+    query_hash = sha256(response.sql.encode("utf-8")).hexdigest()
+    if response.dialect != DB_DIALECT:
+        audit("query_blocked", request_id=request_id, code="DIALECT_MISMATCH", query_sha256=query_hash)
+        raise HTTPException(
+            status_code=403,
+            detail={"message": "Query tidak valid atau dilarang.", "code": "DIALECT_MISMATCH"},
+        )
+    try:
+        safe_sql, references, cap, sensitive_aliases = validate_and_rewrite(response.sql, response.dialect)
+    except SecurityViolation as exc:
+        audit("query_blocked", request_id=request_id, code=exc.code, detail=exc.internal_detail, query_sha256=query_hash)
+        raise HTTPException(status_code=403, detail={"message": "Query tidak valid atau dilarang.", "code": exc.code}) from exc
+
+    base.update(
+        sql_validation="passed",
+        execution_allowed=True,
+        ready_for_editor=True,
+        row_limit=cap,
+        referenced_tables=references,
+    )
+    header = (
+        "-- SIMULASI AI | AST VALID | SQLITE READ-ONLY\n"
+        f"-- Maksimum {cap} baris | Timeout {QUERY_TIMEOUT_SECONDS:g} detik\n"
+        "-- Data preview telah melalui masking; tetap review sebelum Run.\n"
+    )
+    base["sqlpad_query_text"] = header + safe_sql + ";"
+
+    if not AUTO_EXECUTE_DRAFTS:
+        base["display_message"] = "Draf lolos AST dan siap ditinjau; secure preview dinonaktifkan."
+        audit("query_validated", request_id=request_id, tables=references, query_sha256=query_hash)
+        return base
+
+    if not query_slots.acquire(blocking=False):
+        audit("query_rejected_busy", request_id=request_id, query_sha256=query_hash)
+        raise HTTPException(status_code=429, detail={"message": "Terlalu banyak query berjalan. Coba kembali.", "code": "BUSY"})
+    try:
+        columns, rows, duration_ms = execute_sqlite(safe_sql)
+        cleaned, masked_columns = sanitize_rows(columns, rows, sensitive_aliases)
+    except QueryTimedOut as exc:
+        audit("query_timeout", request_id=request_id, tables=references, query_sha256=query_hash)
+        raise HTTPException(status_code=408, detail={"message": f"Query melewati batas waktu {QUERY_TIMEOUT_SECONDS:g} detik.", "code": "QUERY_TIMEOUT"}) from exc
+    except RuntimeError as exc:
+        audit("query_execution_failed", request_id=request_id, tables=references, detail=str(exc), query_sha256=query_hash)
+        raise HTTPException(status_code=400, detail={"message": "Eksekusi query gagal.", "code": "DATABASE_ERROR"}) from exc
+    finally:
+        query_slots.release()
+
+    base.update(
+        execution_status="completed",
+        display_message="Query lolos AST, dijalankan read-only, dan preview telah dibersihkan.",
+        masked_columns=masked_columns,
+        preview={
+            "columns": columns,
+            "rows": cleaned,
+            "row_count": len(cleaned),
+            "duration_ms": duration_ms,
+            "capped_at": cap,
+        },
+    )
+    audit(
+        "query_completed",
+        request_id=request_id,
+        tables=references,
+        row_count=len(cleaned),
+        masked_columns=masked_columns,
+        duration_ms=duration_ms,
+        query_sha256=query_hash,
+    )
+    return base
+
+
+app = FastAPI(title="CACM Secure Mock Gateway", version="1.0.0", docs_url="/docs")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://127.0.0.1:3000", "http://localhost:3000"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok" if DB_PATH.is_file() else "degraded",
+        "mode": "secure_mock_fixture",
+        "database": "sqlite_read_only",
+        "dialect": DB_DIALECT,
+        "database_found": DB_PATH.is_file(),
+        "ast_validation": True,
+        "auto_execute_drafts": AUTO_EXECUTE_DRAFTS,
+        "max_rows": MAX_ROWS,
+        "timeout_seconds": QUERY_TIMEOUT_SECONDS,
+        "copilot_enabled": COPILOT_ENABLED,
+        "copilot_secret_configured": bool(
+            os.getenv(
+                "COPILOT_DIRECT_LINE_SECRET", 
+                ""
+            ).strip()
+),
+    }
+
+
+@app.get("/api/mock-prompts")
+def mock_prompts() -> list[dict[str, Any]]:
+    return [
+        {"id": sample["id"], "prompt": sample["prompt"], "expected_status": sample["response"]["status"]}
+        for sample in SAMPLES
+    ]
+
+
+@app.post("/api/mock-copilot")
+def mock_copilot(request: PromptRequest) -> dict[str, Any]:
+    sample = next((item for item in SAMPLES if normalized(item["prompt"]) == normalized(request.prompt)), None)
+    if sample:
+        return process_agent_response(AgentResponse.model_validate(sample["response"]), sample)
+    response = AgentResponse(
+        status="PERLU_KLARIFIKASI",
+        mode="BELUM_DITENTUKAN",
+        dialect="sqlite",
+        sql=None,
+        scenario_id=None,
+        scenario_version=None,
+        interpretation="Prompt belum termasuk 10 fixture simulasi. Tidak ada model AI yang memproses teks ini.",
+        assumptions=[],
+        questions=["Pilih salah satu dari 10 contoh prompt yang tersedia untuk simulasi."],
+        knowledge_references=[],
+    )
+    return process_agent_response(response)
+
+@app.post("/api/copilot-query")
+def copilot_query(request: PromptRequest) -> dict[str, Any]:
+    if not COPILOT_ENABLED:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "Integrasi Copilot belum diaktifkan.",
+                "code": "COPILOT_DISABLED",
+            },
+        )
+
+    try:
+        raw_response = ask_copilot(request.prompt)
+    except CopilotClientError as exc:
+        audit(
+            "copilot_connection_failed",
+            detail=str(exc),
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "message": str(exc),
+                "code": "COPILOT_CONNECTION_FAILED",
+            },
+        ) from exc
+
+    agent_response = adapt_copilot_response(raw_response)
+    result = process_agent_response(agent_response)
+
+    result["source"] = "copilot_studio"
+    result["raw_agent_format"] = (
+        "json"
+        if raw_response.lstrip().startswith(("{", "```json"))
+        else "markdown_adapter"
+    )
+
+    return result
+
+@app.post("/api/prepare-query")
+def prepare_query(response: AgentResponse) -> dict[str, Any]:
+    return process_agent_response(response)
+
+
+@app.post("/api/execute-safe")
+def execute_safe(request: RawQueryRequest) -> dict[str, Any]:
+    response = AgentResponse(
+        status="DRAF_SQL",
+        mode="ANALISIS_BARU",
+        dialect=request.dialect,
+        sql=request.query,
+        scenario_id=None,
+        scenario_version=None,
+        interpretation="Pengujian langsung secure execution endpoint.",
+        assumptions=[],
+        questions=[],
+        knowledge_references=[],
+    )
+    result = process_agent_response(response)
+    result["source"] = "raw_secure_endpoint"
+    return result
+
+
+@app.get("/api/response-contract")
+def contract() -> dict[str, Any]:
+    return AgentResponse.model_json_schema()

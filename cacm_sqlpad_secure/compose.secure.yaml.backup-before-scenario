@@ -1,0 +1,44 @@
+services:
+  sqlpad:
+    image: cacm-sqlpad-local:7.4.3-secure
+    build:
+      context: ./cacm_sqlpad_secure/sqlpad_extension
+    platform: linux/amd64
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+  gateway:
+    image: cacm-secure-gateway:1.0.0
+    build:
+      context: ./cacm_sqlpad_secure/gateway
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      SQLITE_DB_PATH: /db/cacm_supervision_enterprise.db
+      DB_DIALECT: sqlite
+      QUERY_POLICY_PATH: /app/query_policy.json
+      MAX_ROWS: "200"
+      QUERY_TIMEOUT_SECONDS: "5"
+      MAX_CONCURRENT_QUERIES: "2"
+      AUTO_EXECUTE_DRAFTS: "false"
+      LOG_LEVEL: INFO
+      COPILOT_ENABLED: "${COPILOT_ENABLED:-false}"
+      COPILOT_DIRECT_LINE_SECRET: "${COPILOT_DIRECT_LINE_SECRET:-}"
+      COPILOT_TIMEOUT_SECONDS: "${COPILOT_TIMEOUT_SECONDS:-45}"
+    volumes:
+      - ./sqlpad-db:/db:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health')); raise SystemExit(0 if d['status']=='ok' else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s

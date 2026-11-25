@@ -1,0 +1,1471 @@
+(() => {
+    'use strict';
+
+    if (document.getElementById('cacm-ai-extension')) return;
+
+    const host = document.createElement('div');
+    host.id = 'cacm-ai-extension';
+    host.style.cssText =
+        'position:fixed;right:18px;bottom:18px;z-index:10000';
+
+    const root = host.attachShadow({ mode: 'open' });
+
+    root.innerHTML = `
+<style>
+  :host {
+    font: 14px system-ui, sans-serif;
+    color: #20304b;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  button {
+    cursor: pointer;
+    border: 1px solid #b6c7df;
+    border-radius: 7px;
+    padding: 9px 12px;
+    background: white;
+    color: #20304b;
+  }
+
+  button:disabled {
+    opacity: .5;
+    cursor: wait;
+  }
+
+  #toggle,
+  .primary {
+    background: #d20f0f;
+    color: white;
+    border-color: #f4f5f7;
+  }
+
+  #toggle {
+    box-shadow: 0 3px 15px #0003;
+  }
+
+  #panel {
+    position: absolute;
+    bottom: 52px;
+    right: 0;
+    width: min(460px, calc(100vw - 30px));
+    max-height: calc(100vh - 100px);
+    overflow: auto;
+    background: white;
+    border: 1px solid #b6c7df;
+    border-radius: 12px;
+    box-shadow: 0 10px 40px #0003;
+    padding: 18px;
+  }
+
+  #panel[hidden] {
+    display: none;
+  }
+
+  h2 {
+    font-size: 18px;
+    margin: 0;
+  }
+
+  h3 {
+    font-size: 14px;
+    margin: 14px 0 6px;
+  }
+
+  p {
+    font-size: 13px;
+    line-height: 1.5;
+    margin: 8px 0;
+    color: #526783;
+  }
+
+  label {
+    display: block;
+    font-weight: 600;
+    font-size: 13px;
+    margin: 12px 0 5px;
+  }
+
+  select,
+  input,
+  textarea {
+    width: 100%;
+    padding: 9px;
+    border: 1px solid #c4d0e0;
+    border-radius: 6px;
+  }
+
+  textarea {
+    min-height: 95px;
+    resize: vertical;
+  }
+
+  .row {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .notice {
+    padding: 10px;
+    background: #edf4ff;
+    border-radius: 6px;
+    font-size: 13px;
+    white-space: pre-wrap;
+    line-height: 1.5;
+  }
+
+  .error {
+    background: #fff0f0;
+    color: #9d2525;
+  }
+
+  .ok {
+    background: #eaf6ef;
+    color: #175e37;
+  }
+
+  ul {
+    font-size: 13px;
+    line-height: 1.6;
+    padding-left: 20px;
+  }
+
+  pre {
+    max-height: 220px;
+    overflow: auto;
+    font: 12px/1.5 monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: #f3f5f9;
+    padding: 10px;
+  }
+
+  summary {
+    font-size: 13px;
+    cursor: pointer;
+    margin-top: 12px;
+  }
+
+  .tag {
+    font-size: 11px;
+    letter-spacing: .03em;
+    color: #6b7990;
+  }
+
+  .divider {
+    border-top: 1px solid #e1e7ef;
+    margin-top: 12px;
+    padding-top: 8px;
+  }
+
+  .table-wrap {
+    max-height: 240px;
+    overflow: auto;
+    border: 1px solid #d8e0eb;
+    border-radius: 6px;
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 11px;
+  }
+
+  th,
+  td {
+    border-bottom: 1px solid #e5eaf1;
+    padding: 6px;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  th {
+    position: sticky;
+    top: 0;
+    background: #eef3f9;
+  }
+
+  td {
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .security {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .security span {
+    background: #f3f5f9;
+    padding: 7px;
+    border-radius: 5px;
+  }
+</style>
+
+<button id="toggle" type="button">
+  ✦ CACM SQL Assistant
+</button>
+
+<section
+  id="panel"
+  hidden
+  aria-label="Panel CACM SQL Assistant"
+>
+  <h2>CACM SQL Assistant</h2>
+
+  <p class="tag">
+    APPROVED SCENARIO · COPILOT STUDIO · AST VALIDATION
+  </p>
+
+  <p>
+    Skenario approved menggunakan SQL berdasarkan skenario approve dan dapat dijalankan
+    otomatis. 
+    Atau pengguna dapat melakukan input prompt bebas dikirim ke Copilot dan tetap memerlukan
+    Run manual.
+  </p>
+
+  <label for="gateway">Gateway API</label>
+  <input id="gateway" value="/cacm-api" readonly>
+
+  <div class="row">
+    <button id="load" type="button">
+      Muat skenario dan koneksi
+    </button>
+  </div>
+
+  <label for="connection">Koneksi SQLite</label>
+  <select id="connection">
+    <option value="">
+      Muat koneksi setelah login SQLPad
+    </option>
+  </select>
+
+  <label for="samples">Skenario approved</label>
+  <select id="samples">
+    <option value="">
+      Muat daftar skenario terlebih dahulu
+    </option>
+  </select>
+
+<div
+  id="scenarioParameters"
+  hidden
+>
+  <p>
+    Parameter skenario
+  </p>
+
+  <div id="parameterFields"></div>
+</div>
+
+  <label for="prompt">Permintaan analisis</label>
+  <textarea
+    id="prompt"
+    placeholder="Pilih skenario approved atau tulis prompt bebas untuk Copilot..."
+  ></textarea>
+
+  <div class="row">
+    <button
+      id="send"
+      class="primary"
+      type="button"
+      disabled
+    >
+      Siapkan query
+    </button>
+
+    <button id="close" type="button">
+      Tutup
+    </button>
+  </div>
+
+  <p>
+    Skenario approved akan autorun satu kali setelah editor siap.
+    Analisis baru dari Copilot tidak dijalankan otomatis.
+  </p>
+
+  <div
+    id="status"
+    class="notice"
+    role="status"
+    aria-live="polite"
+  >
+    Login SQLPad, lalu muat skenario dan koneksi.
+  </div>
+
+  <div id="details"></div>
+
+  <details>
+    <summary>JSON respons middleware</summary>
+    <pre id="json">Belum tersedia.</pre>
+  </details>
+</section>`;
+
+    document.body.append(host);
+
+    const $ = id => root.getElementById(id);
+    //const LAST = 'cacm-ai-last-v3';
+    const LAST = 'cacm-ai-last-v4';
+    const LEGACY_LAST = 'cacm-ai-last-v3';
+
+    let scenarios = [];
+    let busy = false;
+    let changed = false;
+
+    try {
+    sessionStorage.removeItem(LEGACY_LAST);
+    } catch {}
+
+    function message(text, kind = '') {
+        $('status').textContent = text;
+        $('status').className = 'notice ' + kind;
+    }
+
+    function gateway() {
+        const localHosts = new Set([
+            '127.0.0.1',
+            'localhost'
+        ]);
+
+        return localHosts.has(location.hostname)
+            ? 'http://127.0.0.1:8000'
+            : '/cacm-api';
+    }
+
+    $('gateway').value = gateway();
+
+    function sleep(milliseconds) {
+        return new Promise(resolve =>
+            setTimeout(resolve, milliseconds)
+        );
+    }
+
+    function scenarioSummary(scenario) {
+        const defaults = Object.entries(
+            scenario.parameters || {}
+        )
+            .map(([name, definition]) =>
+                name +
+                '=' +
+                String(
+                    definition.default ??
+                    'wajib diisi'
+                )
+            )
+            .join(', ');
+
+        return [
+            'Skenario approved: ' +
+                scenario.scenario_id +
+                ' v' +
+                scenario.scenario_version,
+            scenario.scenario_name,
+            defaults
+                ? 'Parameter default: ' + defaults
+                : ''
+        ]
+            .filter(Boolean)
+            .join('\n');
+    }
+
+    function clearScenarioParameters() {
+    $('parameterFields').replaceChildren();
+    $('scenarioParameters').hidden = true;
+}
+
+function parameterElementId(name) {
+    return (
+        'scenario-param-' +
+        String(name).replace(
+            /[^a-zA-Z0-9_-]/g,
+            '-'
+        )
+    );
+}
+
+function renderScenarioParameters(
+    scenario,
+    suppliedValues = {}
+) {
+    clearScenarioParameters();
+
+    const definitions =
+        scenario?.parameters || {};
+
+    const entries =
+        Object.entries(definitions);
+
+    if (!entries.length) {
+        return;
+    }
+
+    for (
+        const [name, definition]
+        of entries
+    ) {
+        const fieldId =
+            parameterElementId(name);
+
+        const wrapper =
+            document.createElement('div');
+
+        wrapper.className =
+            'scenario-parameter-field';
+
+        const label =
+            document.createElement('label');
+
+        label.htmlFor = fieldId;
+
+        label.textContent =
+            definition.label ||
+            name;
+
+        if (definition.required === true) {
+            label.textContent += ' *';
+        }
+
+        wrapper.append(label);
+
+        let control;
+
+        if (definition.type === 'enum') {
+            control =
+                document.createElement(
+                    'select'
+                );
+
+            const emptyOption =
+                document.createElement(
+                    'option'
+                );
+
+            emptyOption.value = '';
+            emptyOption.textContent =
+                definition.placeholder ||
+                'Pilih nilai';
+
+            control.append(emptyOption);
+
+            const labels =
+                definition.value_labels || {};
+
+            for (
+                const value
+                of definition.allowed_values || []
+            ) {
+                const item =
+                    document.createElement(
+                        'option'
+                    );
+
+                item.value = value;
+                item.textContent =
+                    labels[value] || value;
+
+                control.append(item);
+            }
+        } else {
+            control =
+                document.createElement(
+                    'input'
+                );
+
+            control.type = 'text';
+            control.placeholder =
+                definition.placeholder || '';
+        }
+
+        control.id = fieldId;
+        control.dataset.parameterName =
+            name;
+
+        control.dataset.required =
+            definition.required === true
+                ? 'true'
+                : 'false';
+
+        const supplied =
+            suppliedValues[name];
+
+        const initialValue =
+            supplied ??
+            definition.default ??
+            '';
+
+        control.value =
+            String(initialValue);
+
+        control.onchange = () => {
+            changed = true;
+        };
+
+        control.oninput = () => {
+            changed = true;
+        };
+
+        wrapper.append(control);
+        $('parameterFields').append(wrapper);
+    }
+
+    $('scenarioParameters').hidden = false;
+}
+
+function collectScenarioParameters() {
+    const parameters = {};
+
+    const controls =
+        $('parameterFields').querySelectorAll(
+            '[data-parameter-name]'
+        );
+
+    for (const control of controls) {
+        const name =
+            control.dataset.parameterName;
+
+        const value =
+            String(control.value || '').trim();
+
+        const required =
+            control.dataset.required ===
+            'true';
+
+        if (required && !value) {
+            control.focus();
+
+            throw new Error(
+                'Parameter "' +
+                name +
+                '" wajib diisi.'
+            );
+        }
+
+        if (value) {
+            parameters[name] = value;
+        }
+    }
+
+    return parameters;
+}
+
+    
+
+    function clearTransientRequest() {
+    try {
+        sessionStorage.removeItem(LAST);
+    } catch {}
+    }
+
+    function resetAnalysisForm() {
+    const invalidatePendingRequest = busy;
+
+    $('samples').value = '';
+    $('prompt').value = '';
+    $('prompt').readOnly = false;
+    $('details').replaceChildren();
+    $('json').textContent = 'Belum tersedia.';
+
+    clearScenarioParameters();
+
+    changed = invalidatePendingRequest;
+
+    if (
+        scenarios.length &&
+        $('connection').value
+    ) {
+        $('send').disabled = false;
+
+        message(
+            'Siap. Pilih skenario approved atau tulis prompt bebas.',
+            'ok'
+        );
+    } else {
+        $('send').disabled = true;
+
+        message(
+            'Skenario dan koneksi akan dimuat saat panel dibuka.'
+        );
+    }
+    }
+
+    async function fetchJSON(url, options = {}) {
+        const controller = new AbortController();
+
+        const timer = setTimeout(
+            () => controller.abort(),
+            90000
+        );
+
+        try {
+            const response = await fetch(url, {
+                ...options,
+                signal: controller.signal
+            });
+
+            const responseText = await response.text();
+
+            let data;
+
+            try {
+                data = JSON.parse(responseText);
+            } catch {
+                throw new Error(
+                    'Server tidak mengembalikan JSON; ' +
+                    'periksa alamat dan login.'
+                );
+            }
+
+            if (!response.ok) {
+                throw new Error(
+                    'HTTP ' +
+                    response.status +
+                    ': ' +
+                    JSON.stringify(
+                        data.detail ||
+                        data.title ||
+                        data
+                    )
+                );
+            }
+
+            return data;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    function showResponse(data) {
+        $('json').textContent = JSON.stringify(
+            data,
+            null,
+            2
+        );
+
+        $('details').replaceChildren();
+
+        const agentResponse = data.agent_response || {
+            interpretation:
+                'Tidak ada interpretasi dari middleware.',
+            questions: []
+        };
+
+        const interpretationTitle =
+            document.createElement('h3');
+
+        interpretationTitle.textContent =
+            'Interpretasi';
+
+        const interpretation =
+            document.createElement('p');
+
+        interpretation.textContent =
+            agentResponse.interpretation;
+
+        $('details').append(
+            interpretationTitle,
+            interpretation
+        );
+
+        if (
+            Array.isArray(agentResponse.questions) &&
+            agentResponse.questions.length
+        ) {
+            const questionTitle =
+                document.createElement('h3');
+
+            questionTitle.textContent =
+                'Pertanyaan klarifikasi';
+
+            const questionList =
+                document.createElement('ul');
+
+            for (const question of agentResponse.questions) {
+                const listItem =
+                    document.createElement('li');
+
+                listItem.textContent = question;
+                questionList.append(listItem);
+            }
+
+            $('details').append(
+                questionTitle,
+                questionList
+            );
+        }
+
+        if (data.sql_validation === 'passed') {
+            const securityTitle =
+                document.createElement('h3');
+
+            securityTitle.textContent =
+                'Kontrol middleware';
+
+            const securityGrid =
+                document.createElement('div');
+
+            securityGrid.className = 'security';
+
+            const checks = [
+                ['AST', 'Lolos'],
+                [
+                    'Eksekusi middleware',
+                    data.execution_status
+                ],
+                [
+                    'Limit',
+                    String(data.row_limit) + ' baris'
+                ],
+                [
+                    'Autorun SQLPad',
+                    data.autorun_allowed === true
+                        ? 'diizinkan'
+                        : 'tidak'
+                ],
+                [
+                    'Masking',
+                    (data.masked_columns || []).length
+                        ? data.masked_columns.join(', ')
+                        : 'tidak terdeteksi'
+                ]
+            ];
+
+            for (const pair of checks) {
+                const check =
+                    document.createElement('span');
+
+                check.textContent =
+                    pair[0] + ': ' + pair[1];
+
+                securityGrid.append(check);
+            }
+
+            $('details').append(
+                securityTitle,
+                securityGrid
+            );
+
+            const references =
+                document.createElement('p');
+
+            references.textContent =
+                'Tabel: ' +
+                (data.referenced_tables || [])
+                    .join(', ');
+
+            $('details').append(references);
+        }
+
+        if (data.resolved_parameters) {
+            const parameters =
+                document.createElement('p');
+
+            parameters.textContent =
+                'Parameter: ' +
+                Object.entries(
+                    data.resolved_parameters
+                )
+                    .map(([name, value]) =>
+                        name + '=' + value
+                    )
+                    .join(', ');
+
+            $('details').append(parameters);
+        }
+
+        if (
+            data.preview &&
+            Array.isArray(data.preview.rows)
+        ) {
+            const previewTitle =
+                document.createElement('h3');
+
+            previewTitle.textContent =
+                'Preview aman (' +
+                data.preview.row_count +
+                ' baris, ' +
+                data.preview.duration_ms +
+                ' ms)';
+
+            const tableWrapper =
+                document.createElement('div');
+
+            tableWrapper.className = 'table-wrap';
+
+            const table =
+                document.createElement('table');
+
+            const tableHead =
+                document.createElement('thead');
+
+            const headingRow =
+                document.createElement('tr');
+
+            for (const column of data.preview.columns) {
+                const heading =
+                    document.createElement('th');
+
+                heading.textContent = column;
+                headingRow.append(heading);
+            }
+
+            tableHead.append(headingRow);
+            table.append(tableHead);
+
+            const tableBody =
+                document.createElement('tbody');
+
+            for (
+                const row of
+                data.preview.rows.slice(0, 20)
+            ) {
+                const tableRow =
+                    document.createElement('tr');
+
+                for (
+                    const column of
+                    data.preview.columns
+                ) {
+                    const tableData =
+                        document.createElement('td');
+
+                    tableData.textContent =
+                        row[column] === null
+                            ? 'NULL'
+                            : String(row[column]);
+
+                    tableRow.append(tableData);
+                }
+
+                tableBody.append(tableRow);
+            }
+
+            table.append(tableBody);
+            tableWrapper.append(table);
+
+            $('details').append(
+                previewTitle,
+                tableWrapper
+            );
+
+            if (data.preview.rows.length > 20) {
+                const note =
+                    document.createElement('p');
+
+                note.textContent =
+                    'Panel menampilkan 20 baris pertama; ' +
+                    'respons middleware tetap mengikuti batas ' +
+                    data.row_limit +
+                    ' baris.';
+
+                $('details').append(note);
+            }
+        }
+
+        if (
+            data.expected_rows !== null &&
+            data.expected_rows !== undefined
+        ) {
+            const expectedRows =
+                document.createElement('p');
+
+            expectedRows.textContent =
+                'Hasil acuan fixture pada dataset v2.0: ' +
+                data.expected_rows +
+                ' baris. Preview dapat terpotong oleh ' +
+                'batas middleware.';
+
+            $('details').append(expectedRows);
+        }
+    }
+
+    function option(select, value, text) {
+        const element =
+            document.createElement('option');
+
+        element.value = value;
+        element.textContent = text;
+
+        select.append(element);
+    }
+
+    async function load() {
+        $('load').disabled = true;
+
+        message(
+            'Memuat skenario approved dan koneksi SQLPad…'
+        );
+
+        try {
+            const [scenarioResponse, connectionResponse] =
+                await Promise.all([
+                    fetchJSON(
+                        gateway() + '/api/scenarios'
+                    ),
+                    fetchJSON(
+                        '/api/connections',
+                        {
+                            credentials: 'same-origin'
+                        }
+                    )
+                ]);
+
+            if (
+                !Array.isArray(scenarioResponse) ||
+                !Array.isArray(connectionResponse)
+            ) {
+                throw new Error(
+                    'Format daftar skenario atau ' +
+                    'koneksi SQLPad tidak sesuai.'
+                );
+            }
+
+            scenarios = scenarioResponse;
+
+            $('samples').replaceChildren();
+
+            option(
+                $('samples'),
+                '',
+                'Prompt bebas ke Copilot (Run manual)'
+            );
+
+            for (const scenario of scenarios) {
+                option(
+                    $('samples'),
+                    scenario.scenario_id,
+                    scenario.scenario_id +
+                    ' · ' +
+                    scenario.scenario_name +
+                    ' · Autorun'
+                );
+            }
+
+            const sqliteConnections =
+                connectionResponse.filter(
+                    connection =>
+                        connection.driver === 'sqlite'
+                );
+
+            $('connection').replaceChildren();
+
+            for (
+                const connection of
+                sqliteConnections
+            ) {
+                option(
+                    $('connection'),
+                    connection.id,
+                    connection.name
+                );
+            }
+
+            if (!sqliteConnections.length) {
+                throw new Error(
+                    'Tidak ada koneksi SQLite yang ' +
+                    'bisa diakses akun ini.'
+                );
+            }
+
+            if (
+                sqliteConnections.some(
+                    connection =>
+                        connection.id === 'dummy'
+                )
+            ) {
+                $('connection').value = 'dummy';
+            }
+
+            $('send').disabled = false;
+
+            message(
+                'Siap. Pilih skenario untuk autorun ' +
+                'atau tulis prompt bebas untuk Copilot.',
+                'ok'
+            );
+        } catch (error) {
+            $('send').disabled = true;
+
+            message(
+                error.message,
+                'error'
+            );
+        } finally {
+            $('load').disabled = false;
+        }
+    }
+
+    $('toggle').onclick = async () => {
+    const opening = $('panel').hidden;
+
+    $('panel').hidden = !opening;
+
+    if (
+        opening &&
+        (
+            !scenarios.length ||
+            !$('connection').value
+        )
+    ) {
+        await load();
+    }
+};
+
+$('close').onclick = () => {
+    clearTransientRequest();
+    resetAnalysisForm();
+    $('panel').hidden = true;
+};
+
+    $('load').onclick = load;
+
+    $('samples').onchange = () => {
+        const scenario = scenarios.find(
+            item =>
+                item.scenario_id ===
+                $('samples').value
+        );
+
+        if (scenario) {
+            $('prompt').value =
+                scenarioSummary(scenario);
+
+            $('prompt').readOnly = true;
+
+            renderScenarioParameters(
+                scenario
+            );
+            message(
+                'Skenario approved dipilih. ' +
+                'Canonical SQL akan divalidasi ' +
+                'dan dijalankan otomatis.',
+                'ok'
+            );
+        } else {
+            $('prompt').value = '';
+            $('prompt').readOnly = false;
+
+            message(
+                'Mode prompt bebas. Draf Copilot ' +
+                'akan dibuka di editor tanpa autorun.'
+            );
+        }
+
+        changed = true;
+    };
+
+    $('prompt').oninput = () => {
+        changed = true;
+    };
+
+    $('connection').onchange = () => {
+        changed = true;
+    };
+
+    $('gateway').oninput = () => {
+        changed = true;
+        $('send').disabled = true;
+    };
+
+    $('send').onclick = async () => {
+        if (busy) return;
+
+        const prompt =
+            $('prompt').value.trim();
+
+        const connectionId =
+            $('connection').value;
+
+        const scenarioId =
+            $('samples').value;
+
+        const scenario = scenarios.find(
+            item =>
+                item.scenario_id === scenarioId
+        );
+
+        if (!connectionId) {
+            message(
+                'Pilih koneksi SQLite.',
+                'error'
+            );
+
+            return;
+        }
+
+        if (!scenario && !prompt) {
+            message(
+                'Pilih skenario approved atau ' +
+                'isi prompt bebas.',
+                'error'
+            );
+
+            return;
+        }
+
+        let scenarioParameters = {};
+
+        if (scenario) {
+            try {
+                scenarioParameters =
+                    collectScenarioParameters();
+            } catch (error) {
+                message(
+                    error.message,
+                    'error'
+                );
+
+                return;
+            }
+        }
+
+        busy = true;
+        changed = false;
+        $('send').disabled = true;
+
+        message(
+            scenario
+                ? 'Menyiapkan canonical SQL skenario…'
+                : 'Copilot memproses prompt…'
+        );
+
+        $('details').replaceChildren();
+        $('json').textContent = 'Menunggu respons.';
+
+        try {
+            const data = scenario
+                ? await fetchJSON(
+                    gateway() +
+                    '/api/scenarios/' +
+                    encodeURIComponent(
+                        scenario.scenario_id
+                    ) +
+                    '/prepare',
+                    {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type':
+                                'application/json'
+                        },
+                        body: JSON.stringify({
+                            parameters:
+                                scenarioParameters,
+                            autorun_requested: true
+                        })
+                    }
+                )
+                : await fetchJSON(
+                    gateway() +
+                    '/api/copilot-query',
+                    {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type':
+                                'application/json'
+                        },
+                        body: JSON.stringify({
+                            prompt
+                        })
+                    }
+                );
+
+            if (changed) {
+                throw new Error(
+                    'Input berubah selama permintaan. ' +
+                    'Kirim ulang agar draf sesuai ' +
+                    'input terbaru.'
+                );
+            }
+
+            showResponse(data);
+
+            if (
+                ![
+                    'mock_fixture',
+                    'copilot_studio',
+                    'approved_scenario_registry'
+                ].includes(data.source) ||
+                data.contract_validation !== 'passed' ||
+                typeof data.sqlpad_query_text !==
+                    'string'
+            ) {
+                throw new Error(
+                    'Kontrak secure gateway tidak sesuai.'
+                );
+            }
+
+            if (
+                data.ready_for_editor &&
+                data.sql_validation !== 'passed'
+            ) {
+                throw new Error(
+                    'Query belum lolos validasi ' +
+                    'keamanan middleware.'
+                );
+            }
+
+            const approvedAutorun = Boolean(
+                scenario &&
+                data.source ===
+                    'approved_scenario_registry' &&
+                data.approval_status ===
+                    'APPROVED_PILOT' &&
+                data.sql_validation === 'passed' &&
+                data.ready_for_editor === true &&
+                data.autorun_requested === true &&
+                data.autorun_allowed === true
+            );
+
+            const queryLabel = scenario
+                ? scenario.scenario_id +
+                    ' ' +
+                    scenario.scenario_name
+                : prompt;
+
+            const queryPrefix =
+                approvedAutorun
+                    ? '[APPROVED PILOT] '
+                    : (
+                        data.ready_for_editor
+                            ? '[AI DRAFT] '
+                            : '[KLARIFIKASI] '
+                    );
+
+            const tags = approvedAutorun
+                ? [
+                    'cacm-approved-pilot',
+                    scenario.scenario_id
+                        .toLowerCase()
+                ]
+                : ['cacm-ai-draft'];
+
+            const savedQuery =
+                await fetchJSON(
+                    '/api/queries',
+                    {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: {
+                            'Content-Type':
+                                'application/json'
+                        },
+                        body: JSON.stringify({
+                            name:
+                                queryPrefix +
+                                queryLabel.slice(
+                                    0,
+                                    100
+                                ),
+                            connectionId,
+                            queryText:
+                                data.sqlpad_query_text,
+                            tags
+                        })
+                    }
+                );
+
+            if (!savedQuery.id) {
+                throw new Error(
+                    'SQLPad tidak mengembalikan ' +
+                    'ID query tersimpan.'
+                );
+            }
+
+            try {
+                sessionStorage.setItem(
+                    LAST,
+                    JSON.stringify({
+                        requestLabel: queryLabel,
+                        data,
+                        queryId: savedQuery.id,
+                        autorunPending:
+                            approvedAutorun,
+                        autorunTriggered: false
+                    })
+                );
+            } catch {
+                // Penyimpanan status browser bersifat opsional.
+            }
+
+            message(
+                approvedAutorun
+                    ? (
+                        'Canonical SQL valid. ' +
+                        'Membuka editor dan ' +
+                        'menyiapkan autorun…'
+                    )
+                    : (
+                        data.ready_for_editor
+                            ? (
+                                'Draf valid. ' +
+                                'Membuka editor untuk ' +
+                                'Run manual…'
+                            )
+                            : (
+                                'Klarifikasi tersimpan ' +
+                                'sebagai komentar.'
+                            )
+                    ),
+                'ok'
+            );
+
+            location.assign(
+                '/queries/' +
+                encodeURIComponent(
+                    savedQuery.id
+                )
+            );
+        } catch (error) {
+            message(
+                'Tidak membuka editor: ' +
+                error.message,
+                'error'
+            );
+        } finally {
+            busy = false;
+            $('send').disabled = false;
+        }
+    };
+
+    async function triggerAutorun(last) {
+        const expectedSql = String(
+            last.data.sqlpad_query_text || ''
+        ).trim();
+
+        for (
+            let attempt = 0;
+            attempt < 40;
+            attempt += 1
+        ) {
+            let editorSql = '';
+
+            try {
+                if (
+                    window.ace &&
+                    document.getElementById(
+                        'query-ace-editor'
+                    )
+                ) {
+                    editorSql = window.ace
+                        .edit('query-ace-editor')
+                        .getValue()
+                        .trim();
+                }
+            } catch {
+                // Editor mungkin belum selesai dimuat.
+            }
+
+            const runButton =
+                Array.from(
+                    document.querySelectorAll(
+                        'button'
+                    )
+                ).find(
+                    button =>
+                        button.textContent.trim() ===
+                            'Run' &&
+                        !button.disabled
+                );
+
+            if (
+                runButton &&
+                editorSql &&
+                editorSql === expectedSql
+            ) {
+                last.autorunPending = false;
+                last.autorunTriggered = true;
+
+                clearTransientRequest();
+
+                message(
+                  'Skenario SQL siap. Menjalankan query melalui tombol Run SQLPad…',
+                  'ok'
+                );
+
+                runButton.click();
+                return;
+            }
+
+            await sleep(500);
+        }
+
+        last.autorunPending = false;
+
+        clearTransientRequest();
+
+        message(
+          'Autorun tidak dijalankan karena editor belum siap. ' +
+          'Query tetap aman di editor; klik Run secara manual.',
+          'error'
+        );
+    }
+
+    try {
+        const last = JSON.parse(
+            sessionStorage.getItem(LAST) ||
+            'null'
+        );
+
+        if (
+            last &&
+            location.pathname ===
+                '/queries/' +
+                encodeURIComponent(last.queryId)
+        ) {
+            $('panel').hidden = false;
+            $('prompt').value = '';
+            $('prompt').readOnly = false;
+            showResponse(last.data);
+
+            if (
+                last.autorunPending && !last.autorunTriggered
+            ) {
+                message(
+                    'Menunggu editor SQLPad siap ' +
+                    'untuk autorun…'
+                );
+
+                triggerAutorun(last);
+            } else {
+                clearTransientRequest();
+                message(
+                    last.data.ready_for_editor
+                        ? (
+                            last.autorunTriggered
+                                ? (
+                                    'Skenario approved ' +
+                                    'telah dikirim ke ' +
+                                    'Run SQLPad.'
+                                )
+                                : (
+                                    'Draf berada di editor. ' +
+                                    'Tinjau lalu klik Run ' +
+                                    'secara manual.'
+                                )
+                        )
+                        : (
+                            'Klarifikasi berada di ' +
+                            'editor sebagai komentar.'
+                        ),
+                    last.data.ready_for_editor
+                        ? 'ok'
+                        : ''
+                );
+            }
+        }
+    } catch {
+        // Abaikan session browser yang tidak valid.
+    }
+})();

@@ -1,0 +1,56 @@
+{
+  "allowed_schemas": ["main", "dbo"],
+  "allowed_tables": [
+    "anggaran_pengawasan",
+    "faktor_risiko_asuransi",
+    "faktor_risiko_bursa_mineral",
+    "faktor_risiko_dana_pensiun",
+    "faktor_risiko_derivatif_karbon",
+    "faktor_risiko_iakd",
+    "faktor_risiko_pasar_modal",
+    "faktor_risiko_penjaminan",
+    "faktor_risiko_perbankan",
+    "faktor_risiko_pvml",
+    "kajian_teknis",
+    "kepatuhan_regulasi",
+    "kewajiban_pelaporan",
+    "log_aktivitas_sistem",
+    "master_entitas",
+    "master_jenis_entitas",
+    "master_sektor",
+    "pelaporan_berkala",
+    "pemeriksaan_entitas",
+    "pengaduan_konsumen",
+    "periode_penilaian",
+    "profil_risiko_satker",
+    "satker",
+    "sdm_auditor",
+    "temuan_entitas",
+    "temuan_pemeriksaan",
+    "tindak_lanjut_audit",
+    "transaksi_anomali",
+    "v_entitas_lintas_sektor",
+    "v_pengaduan_lintas_sektor",
+    "v_status_pelaporan"
+  ],
+  "sensitive_output_columns": [
+    "nama_lengkap",
+    "id_pengguna",
+    "ip_address",
+    "ringkasan",
+    "nik",
+    "npwp",
+    "email",
+    "nomor_rekening",
+    "no_hp",
+    "phone_number",
+    "alamat"
+  ],
+  "sensitive_name_fragments": [
+    "password",
+    "secret",
+    "token",
+    "credential"
+  ]
+}
+

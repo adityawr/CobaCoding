@@ -1,0 +1,309 @@
+[
+  {
+    "scenario_id": "SCN-CACM-001",
+    "scenario_version": "1.0",
+    "scenario_name": "Profil faktor risiko PVML per entitas",
+    "description": "Menampilkan entitas aktif sektor PVML beserta faktor risikonya pada periode tertentu, termasuk entitas yang belum memiliki penilaian.",
+    "approval_status": "APPROVED_PILOT",
+    "enabled": true,
+    "autorun_allowed": true,
+    "parameters": {
+      "id_periode": {
+        "type": "enum",
+        "required": true,
+        "default": "PER-002",
+        "allowed_values": ["PER-001", "PER-002", "PER-003"]
+      },
+      "kode_sektor": {
+        "type": "enum",
+        "required": true,
+        "default": "PVML",
+        "allowed_values": ["PVML"]
+      },
+      "status_entitas": {
+        "type": "enum",
+        "required": true,
+        "default": "Aktif",
+        "allowed_values": ["Aktif", "Nonaktif"]
+      }
+    },
+    "sql_template": "SELECT\n    me.id_entitas,\n    me.nama_entitas,\n    fr.id_periode,\n    fr.rasio_pembiayaan_bermasalah_persen,\n    fr.tingkat_risiko,\n    fr.tanggal_penilaian\nFROM master_entitas AS me\nINNER JOIN master_jenis_entitas AS mj\n    ON mj.id_jenis_entitas = me.id_jenis_entitas\nINNER JOIN master_sektor AS ms\n    ON ms.id_sektor = mj.id_sektor\nLEFT JOIN faktor_risiko_pvml AS fr\n    ON fr.id_entitas = me.id_entitas\n   AND fr.id_periode = :id_periode\nWHERE ms.kode_sektor = :kode_sektor\n  AND me.status_entitas = :status_entitas;"
+  },
+  {
+    "scenario_id": "SCN-CACM-002",
+    "scenario_version": "1.0",
+    "scenario_name": "Bank dengan NPL di atas ambang",
+    "description": "Menampilkan bank aktif dengan rasio NPL pada atau di atas ambang untuk periode tertentu.",
+    "approval_status": "APPROVED_PILOT",
+    "enabled": true,
+    "autorun_allowed": true,
+    "parameters": {
+      "id_periode": {
+        "type": "enum",
+        "required": true,
+        "default": "PER-002",
+        "allowed_values": ["PER-001", "PER-002", "PER-003"]
+      },
+      "prefix_entitas": {
+        "type": "enum",
+        "required": true,
+        "default": "BANK",
+        "allowed_values": ["BANK"]
+      },
+      "status_entitas": {
+        "type": "enum",
+        "required": true,
+        "default": "Aktif",
+        "allowed_values": ["Aktif", "Nonaktif"]
+      },
+      "ambang_npl": {
+        "type": "enum",
+        "required": true,
+        "default": "3.0",
+        "allowed_values": ["2.0", "3.0", "5.0"]
+      }
+    },
+    "sql_template": "SELECT\n    me.id_entitas,\n    me.nama_entitas,\n    fr.rasio_npl_persen,\n    fr.rasio_car_persen,\n    fr.total_aset_rupiah,\n    fr.tingkat_risiko\nFROM master_entitas AS me\nINNER JOIN master_jenis_entitas AS mj\n    ON mj.id_jenis_entitas = me.id_jenis_entitas\nLEFT JOIN faktor_risiko_perbankan AS fr\n    ON fr.id_entitas = me.id_entitas\n   AND fr.id_periode = :id_periode\nWHERE mj.prefix_entitas = :prefix_entitas\n  AND me.status_entitas = :status_entitas\n  AND fr.rasio_npl_persen >= :ambang_npl;"
+  },
+  {
+    "scenario_id": "SCN-CACM-003",
+    "scenario_version": "1.0",
+    "scenario_name": "Asuransi berisiko tinggi pada periode tertentu",
+    "description": "Menampilkan entitas asuransi aktif dengan tingkat risiko tertentu beserta indikator RBC, klaim, dan cadangan teknis.",
+    "approval_status": "APPROVED_PILOT",
+    "enabled": true,
+    "autorun_allowed": true,
+    "parameters": {
+      "id_periode": {
+        "type": "enum",
+        "required": true,
+        "default": "PER-002",
+        "allowed_values": ["PER-001", "PER-002", "PER-003"]
+      },
+      "prefix_entitas": {
+        "type": "enum",
+        "required": true,
+        "default": "INS",
+        "allowed_values": ["INS"]
+      },
+      "status_entitas": {
+        "type": "enum",
+        "required": true,
+        "default": "Aktif",
+        "allowed_values": ["Aktif", "Nonaktif"]
+      },
+      "tingkat_risiko": {
+        "type": "enum",
+        "required": true,
+        "default": "Tinggi",
+        "allowed_values": ["Rendah", "Sedang", "Tinggi"]
+      }
+    },
+    "sql_template": "SELECT\n    me.id_entitas,\n    me.nama_entitas,\n    fr.rasio_rbc_persen,\n    fr.rasio_klaim_persen,\n    fr.cadangan_teknis_rupiah,\n    fr.tingkat_risiko\nFROM master_entitas AS me\nINNER JOIN master_jenis_entitas AS mj\n    ON mj.id_jenis_entitas = me.id_jenis_entitas\nLEFT JOIN faktor_risiko_asuransi AS fr\n    ON fr.id_entitas = me.id_entitas\n   AND fr.id_periode = :id_periode\nWHERE mj.prefix_entitas = :prefix_entitas\n  AND me.status_entitas = :status_entitas\n  AND fr.tingkat_risiko = :tingkat_risiko;"
+  },
+  {
+    "scenario_id": "SCN-CACM-004",
+    "scenario_version": "1.0",
+    "scenario_name": "Indikator keterbukaan dan insider trading pasar modal",
+    "description": "Menampilkan pelaku pasar modal yang memenuhi ambang pelanggaran keterbukaan atau memiliki indikasi insider trading pada data pilot.",
+    "approval_status": "APPROVED_PILOT",
+    "enabled": true,
+    "autorun_allowed": true,
+    "parameters": {
+      "id_periode": {
+        "type": "enum",
+        "required": true,
+        "default": "PER-002",
+        "allowed_values": ["PER-001", "PER-002", "PER-003"]
+      },
+      "prefix_entitas": {
+        "type": "enum",
+        "required": true,
+        "default": "PM",
+        "allowed_values": ["PM"]
+      },
+      "status_entitas": {
+        "type": "enum",
+        "required": true,
+        "default": "Aktif",
+        "allowed_values": ["Aktif", "Nonaktif"]
+      },
+      "ambang_pelanggaran": {
+        "type": "enum",
+        "required": true,
+        "default": "2",
+        "allowed_values": ["1", "2", "3", "5"]
+      },
+      "indikasi_insider_trading": {
+        "type": "enum",
+        "required": true,
+        "default": "1",
+        "allowed_values": ["0", "1"]
+      }
+    },
+    "sql_template": "SELECT\n    me.id_entitas,\n    me.nama_entitas,\n    fr.jumlah_pelanggaran_keterbukaan,\n    fr.indikasi_insider_trading,\n    fr.denda_administratif_rupiah,\n    fr.tingkat_risiko\nFROM master_entitas AS me\nINNER JOIN master_jenis_entitas AS mj\n    ON mj.id_jenis_entitas = me.id_jenis_entitas\nLEFT JOIN faktor_risiko_pasar_modal AS fr\n    ON fr.id_entitas = me.id_entitas\n   AND fr.id_periode = :id_periode\nWHERE mj.prefix_entitas = :prefix_entitas\n  AND me.status_entitas = :status_entitas\n  AND (\n      fr.jumlah_pelanggaran_keterbukaan >= :ambang_pelanggaran\n      OR fr.indikasi_insider_trading = :indikasi_insider_trading\n  );"
+  },
+  {
+    "scenario_id": "SCN-CACM-005",
+    "scenario_version": "1.0",
+    "scenario_name": "Kewajiban pelaporan yang belum disampaikan",
+    "description": "Menampilkan kewajiban entitas aktif yang telah melewati tanggal acuan tetapi belum memiliki penyampaian.",
+    "approval_status": "APPROVED_PILOT",
+    "enabled": true,
+    "autorun_allowed": true,
+    "parameters": {
+      "id_periode": {
+        "type": "enum",
+        "required": true,
+        "require_explicit_input": true,
+        "display_name": "Periode pelaporan",
+        "allowed_values": ["PER-001", "PER-002", "PER-003"],
+        "allowed_options": [
+          {"value": "PER-001", "label": "Tahunan 2025"},
+          {"value": "PER-002", "label": "Semester 1 tahun 2026"},
+          {"value": "PER-003", "label": "Semester 2 tahun 2026"}
+        ]
+      },
+      "status_entitas": {
+        "type": "enum",
+        "required": true,
+        "default": "Aktif",
+        "allowed_values": ["Aktif", "Nonaktif"]
+      },
+      "tanggal_acuan": {
+        "type": "date",
+        "required": true,
+        "require_explicit_input": true,
+        "display_name": "Tanggal acuan",
+        "input_hint": "Gunakan format YYYY-MM-DD atau sebutkan tanggal sekarang/hari ini"
+      }
+    },
+    "sql_template": "SELECT\n    me.id_entitas,\n    me.nama_entitas,\n    k.id_kewajiban,\n    k.jenis_laporan,\n    k.tanggal_jatuh_tempo,\n    COUNT(pb.id_pelaporan) AS jumlah_penyampaian\nFROM master_entitas AS me\nLEFT JOIN kewajiban_pelaporan AS k\n    ON k.id_entitas = me.id_entitas\n   AND k.id_periode = :id_periode\nLEFT JOIN pelaporan_berkala AS pb\n    ON pb.id_kewajiban = k.id_kewajiban\n   AND pb.id_entitas = me.id_entitas\nWHERE me.status_entitas = :status_entitas\n  AND k.tanggal_jatuh_tempo < :tanggal_acuan\nGROUP BY\n    me.id_entitas,\n    me.nama_entitas,\n    k.id_kewajiban,\n    k.jenis_laporan,\n    k.tanggal_jatuh_tempo\nHAVING COUNT(pb.id_pelaporan) = 0;"
+  },
+  {
+    "scenario_id": "SCN-CACM-006",
+    "scenario_version": "1.0",
+    "scenario_name": "Pengaduan terbuka berurgensi tinggi per sektor",
+    "description": "Menampilkan pengaduan terbuka dengan urgensi tinggi pada sektor tertentu tanpa mengambil kolom ringkasan sensitif.",
+    "approval_status": "APPROVED_PILOT",
+    "enabled": true,
+    "autorun_allowed": true,
+    "parameters": {
+      "kode_sektor": {
+        "type": "enum",
+        "required": true,
+        "default": "PVML",
+        "allowed_values": ["BANK", "PPDP", "PM", "PVML", "IAKD", "BMKS"]
+      },
+      "tingkat_urgensi": {
+        "type": "enum",
+        "required": true,
+        "default": "Tinggi",
+        "allowed_values": ["Rendah", "Sedang", "Tinggi"]
+      },
+      "status_pengaduan": {
+        "type": "enum",
+        "required": true,
+        "default": "Terbuka",
+        "allowed_values": ["Terbuka", "Dalam Proses", "Selesai"]
+      }
+    },
+    "sql_template": "SELECT\n    me.id_entitas,\n    me.nama_entitas,\n    p.id_pengaduan,\n    p.tanggal_pengaduan,\n    p.kategori_pengaduan,\n    p.nilai_sengketa_rupiah,\n    p.status_pengaduan\nFROM master_entitas AS me\nINNER JOIN master_jenis_entitas AS mj\n    ON mj.id_jenis_entitas = me.id_jenis_entitas\nINNER JOIN master_sektor AS ms\n    ON ms.id_sektor = mj.id_sektor\nLEFT JOIN pengaduan_konsumen AS p\n    ON p.id_entitas = me.id_entitas\nWHERE ms.kode_sektor = :kode_sektor\n  AND p.tingkat_urgensi = :tingkat_urgensi\n  AND p.status_pengaduan = :status_pengaduan;"
+  },
+  {
+    "scenario_id": "SCN-CACM-007",
+    "scenario_version": "1.0",
+    "scenario_name": "Temuan entitas terbuka dan keterkaitan pengaduan",
+    "description": "Menampilkan temuan entitas pada tingkat risiko dan status tertentu beserta pengaduan yang terhubung jika tersedia.",
+    "approval_status": "APPROVED_PILOT",
+    "enabled": true,
+    "autorun_allowed": true,
+    "parameters": {
+      "tingkat_risiko": {
+        "type": "enum",
+        "required": true,
+        "default": "Tinggi",
+        "allowed_values": ["Rendah", "Sedang", "Tinggi"]
+      },
+      "status_temuan": {
+        "type": "enum",
+        "required": true,
+        "default": "Terbuka",
+        "allowed_values": ["Terbuka", "Selesai"]
+      }
+    },
+    "sql_template": "SELECT\n    me.id_entitas,\n    me.nama_entitas,\n    te.id_temuan_entitas,\n    te.tingkat_risiko,\n    te.status_temuan,\n    p.id_pengaduan,\n    p.status_pengaduan\nFROM master_entitas AS me\nLEFT JOIN temuan_entitas AS te\n    ON te.id_entitas = me.id_entitas\nLEFT JOIN pengaduan_konsumen AS p\n    ON p.id_entitas = me.id_entitas\n   AND p.id_temuan_entitas = te.id_temuan_entitas\nWHERE te.tingkat_risiko = :tingkat_risiko\n  AND te.status_temuan = :status_temuan;"
+  },
+  {
+    "scenario_id": "SCN-CACM-008",
+    "scenario_version": "1.0",
+    "scenario_name": "Anomali transaksi belum ditinjau di atas nilai tertentu",
+    "description": "Menampilkan transaksi anomali yang belum ditinjau dengan nilai nominal pada atau di atas ambang.",
+    "approval_status": "APPROVED_PILOT",
+    "enabled": true,
+    "autorun_allowed": true,
+    "parameters": {
+      "nilai_minimum": {
+        "type": "enum",
+        "required": true,
+        "default": "50000000",
+        "allowed_values": ["10000000", "50000000", "100000000", "500000000"]
+      },
+      "status_review": {
+        "type": "enum",
+        "required": true,
+        "default": "Belum Ditinjau",
+        "allowed_values": ["Belum Ditinjau", "Dalam Proses", "Selesai"]
+      }
+    },
+    "sql_template": "SELECT\n    me.id_entitas,\n    me.nama_entitas,\n    ta.id_transaksi_anomali,\n    ta.tanggal_pencatatan,\n    ta.kategori_anomali,\n    ta.nilai_nominal_rupiah,\n    ta.tingkat_urgensi,\n    ta.status_review\nFROM master_entitas AS me\nLEFT JOIN transaksi_anomali AS ta\n    ON ta.id_entitas = me.id_entitas\nWHERE ta.nilai_nominal_rupiah >= :nilai_minimum\n  AND ta.status_review = :status_review;"
+  },
+  {
+    "scenario_id": "SCN-CACM-009",
+    "scenario_version": "1.0",
+    "scenario_name": "Catatan kepatuhan yang belum ditinjau",
+    "description": "Menampilkan catatan kepatuhan yang belum ditinjau beserta entitas terkait.",
+    "approval_status": "APPROVED_PILOT",
+    "enabled": true,
+    "autorun_allowed": true,
+    "parameters": {
+      "status_review": {
+        "type": "enum",
+        "required": true,
+        "default": "Belum Ditinjau",
+        "allowed_values": ["Belum Ditinjau", "Dalam Proses", "Selesai"]
+      }
+    },
+    "sql_template": "SELECT\n    me.id_entitas,\n    me.nama_entitas,\n    kr.id_kepatuhan_regulasi,\n    kr.tanggal_pencatatan,\n    kr.kategori_kepatuhan,\n    kr.nilai_nominal_rupiah,\n    kr.tingkat_urgensi,\n    kr.status_review\nFROM master_entitas AS me\nLEFT JOIN kepatuhan_regulasi AS kr\n    ON kr.id_entitas = me.id_entitas\nWHERE kr.status_review = :status_review;"
+  },
+  {
+    "scenario_id": "SCN-CACM-010",
+    "scenario_version": "1.0",
+    "scenario_name": "Temuan satker melewati batas waktu dan tindak lanjut belum selesai",
+    "description": "Menampilkan temuan satker yang belum ditutup, telah melewati tanggal acuan, dan belum memiliki tindak lanjut selesai.",
+    "approval_status": "APPROVED_PILOT",
+    "enabled": true,
+    "autorun_allowed": true,
+    "parameters": {
+      "status_temuan_selesai": {
+        "type": "enum",
+        "required": true,
+        "default": "Closed",
+        "allowed_values": ["Closed"]
+      },
+      "tanggal_acuan": {
+        "type": "enum",
+        "required": true,
+        "default": "2027-01-01",
+        "allowed_values": ["2026-10-19", "2026-10-26", "2026-12-31", "2027-01-01"]
+      },
+      "status_tindak_lanjut_selesai": {
+        "type": "enum",
+        "required": true,
+        "default": "Selesai",
+        "allowed_values": ["Selesai"]
+      }
+    },
+    "sql_template": "SELECT\n    s.id_satker,\n    s.nama_satker,\n    t.id_temuan,\n    t.kategori_temuan,\n    t.tingkat_risiko,\n    t.batas_waktu_penyelesaian,\n    t.status_temuan,\n    tl.id_tindak_lanjut,\n    tl.status_tindak_lanjut\nFROM satker AS s\nLEFT JOIN temuan_pemeriksaan AS t\n    ON t.id_satker_objek = s.id_satker\nLEFT JOIN tindak_lanjut_audit AS tl\n    ON tl.id_temuan = t.id_temuan\nWHERE t.status_temuan <> :status_temuan_selesai\n  AND t.batas_waktu_penyelesaian < :tanggal_acuan\n  AND COALESCE(tl.status_tindak_lanjut, 'Belum Ada') <> :status_tindak_lanjut_selesai;"
+  }
+]
