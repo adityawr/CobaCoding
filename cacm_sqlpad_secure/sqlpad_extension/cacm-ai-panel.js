@@ -66,6 +66,7 @@
     box-shadow: 0 10px 40px #0003;
   }
 
+  #panel[hidden],
   [hidden] {
     display: none;
   }
@@ -233,7 +234,7 @@
   }
 </style>
 
-<button id="toggle" type="button">
+<button id="toggle" type="button" aria-controls="panel" aria-expanded="false">
   ✦ CACM SQL Assistant
 </button>
 
@@ -1096,25 +1097,24 @@ function collectScenarioParameters() {
         }
     }
 
-    $('toggle').onclick = async () => {
-    const opening = $('panel').hidden;
-
-    $('panel').hidden = !opening;
-
-    if (
-        opening &&
-        (
-            !scenarios.length ||
-            !$('connection').value
-        )
-    ) {
-        await load();
+    function setPanelOpen(open) {
+        $('panel').hidden = !open;
+        $('toggle').setAttribute('aria-expanded', String(open));
     }
-};
 
-$('close').onclick = () => {
-    $('panel').hidden = true;
-};
+    $('toggle').onclick = async () => {
+        const opening = $('panel').hidden;
+        setPanelOpen(opening);
+
+        if (opening && (!scenarios.length || !$('connection').value)) {
+            await load();
+        }
+    };
+
+    $('close').onclick = () => {
+        setPanelOpen(false);
+        $('toggle').focus();
+    };
 
     $('settings').onclick = () => {
         const opening = $('settings-view').hidden;
@@ -1555,7 +1555,7 @@ $('close').onclick = () => {
                 '/queries/' +
                 encodeURIComponent(last.queryId)
         ) {
-            $('panel').hidden = false;
+            setPanelOpen(true);
             $('prompt').value = '';
             $('prompt').readOnly = false;
             if (!history.some(turn => turn.data?.request_id === last.data.request_id)) {
