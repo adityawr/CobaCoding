@@ -79,6 +79,7 @@
   #chat-view[hidden] { display: none; }
   #settings-view { overflow: auto; }
   .toolbar { max-height: 35%; overflow: auto; }
+  .toolbar:has(#scenarioParameters:not([hidden])) { border-bottom: 1px solid #e1e7ef; }
   #details { flex: 1; min-height: 0; overflow: auto; padding: 8px 16px; }
   .composer { border-top: 1px solid #e1e7ef; flex: 0 0 auto; }
   .composer textarea { min-height: 56px; max-height: 110px; }
