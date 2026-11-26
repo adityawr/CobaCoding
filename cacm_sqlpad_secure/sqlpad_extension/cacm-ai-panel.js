@@ -324,6 +324,7 @@
     let scenarios = [];
     let busy = false;
     let changed = false;
+    let chatSessionId = null;
 
     try {
     sessionStorage.removeItem(LEGACY_LAST);
@@ -568,7 +569,8 @@ function collectScenarioParameters() {
         sessionStorage.removeItem(LAST);
     } catch {}
     }
-
+    
+    chatSessionId = null;
     function resetAnalysisForm() {
     const invalidatePendingRequest = busy;
 
@@ -645,6 +647,35 @@ function collectScenarioParameters() {
         } finally {
             clearTimeout(timer);
         }
+    }
+        async function sendChatTurn(prompt) {
+        const sessionsUrl = gateway() + '/api/chat/sessions';
+
+        if (!chatSessionId) {
+            const session = await fetchJSON(sessionsUrl, { method: 'POST' });
+
+            if (changed) throw new Error('Input berubah. Kirim ulang.');
+            if (typeof session.session_id !== 'string' || !session.session_id) {
+                throw new Error('Gateway tidak mengembalikan ID sesi chat.');
+            }
+
+            chatSessionId = session.session_id;
+        }
+
+        const turn = await fetchJSON(
+            `${sessionsUrl}/${encodeURIComponent(chatSessionId)}/messages`,
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ message: prompt })
+            }
+        );
+
+        if (turn.gateway_result?.source !== 'copilot_chat') {
+            throw new Error('Respons sesi chat tidak sesuai.');
+        }
+
+        return turn.gateway_result;
     }
 
     function showResponse(data) {
@@ -1166,20 +1197,7 @@ $('close').onclick = () => {
                         })
                     }
                 )
-                : await fetchJSON(
-                    gateway() +
-                    '/api/copilot-query',
-                    {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type':
-                                'application/json'
-                        },
-                        body: JSON.stringify({
-                            prompt
-                        })
-                    }
-                );
+                : await sendChatTurn(prompt);
 
             if (changed) {
                 throw new Error(
@@ -1194,7 +1212,7 @@ $('close').onclick = () => {
             if (
                 ![
                     'mock_fixture',
-                    'copilot_studio',
+                    'copilot_chat',
                     'approved_scenario_registry'
                 ].includes(data.source) ||
                 data.contract_validation !== 'passed' ||
@@ -1215,7 +1233,18 @@ $('close').onclick = () => {
                     'keamanan middleware.'
                 );
             }
-
+            if (data.ready_for_editor !== true) {
+                if (data.agent_response?.status === 'PERLU_KLARIFIKASI') {
+                    if (!scenario) {
+                        $('prompt').value = '';
+                        $('prompt').focus();
+                    }
+                    message('Jawab pertanyaan klarifikasi di panel ini, lalu klik Siapkan query.');
+                } else {
+                    message(data.display_message || 'Belum ada draf untuk dibuka.');
+                }
+                return;
+            }
             const approvedAutorun = Boolean(
                 scenario &&
                 data.source ===
