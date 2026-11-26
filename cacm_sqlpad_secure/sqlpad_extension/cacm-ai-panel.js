@@ -54,22 +54,40 @@
   }
 
   #panel {
-    position: absolute;
-    bottom: 52px;
-    right: 0;
-    width: min(460px, calc(100vw - 30px));
-    max-height: calc(100vh - 100px);
-    overflow: auto;
+    position: fixed;
+    inset: 16px 18px 68px auto;
+    width: min(420px, calc(100vw - 36px));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     background: white;
     border: 1px solid #b6c7df;
     border-radius: 12px;
     box-shadow: 0 10px 40px #0003;
-    padding: 18px;
   }
 
-  #panel[hidden] {
+  [hidden] {
     display: none;
   }
+
+  .panel-header, .toolbar, .composer, #settings-view { padding: 12px 16px; }
+  .panel-header, .header-actions { display: flex; align-items: center; gap: 6px; }
+  .panel-header { justify-content: space-between; border-bottom: 1px solid #e1e7ef; }
+  .header-actions button { padding: 6px 8px; }
+  #chat-view { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+  #chat-view[hidden] { display: none; }
+  #settings-view { overflow: auto; }
+  .toolbar { max-height: 35%; overflow: auto; }
+  #details { flex: 1; min-height: 0; overflow: auto; padding: 8px 16px; }
+  .composer { border-top: 1px solid #e1e7ef; flex: 0 0 auto; }
+  .composer textarea { min-height: 56px; max-height: 110px; }
+  .composer .row { margin-top: 6px; }
+  .composer .notice { margin-top: 8px; overflow-wrap: anywhere; }
+  .chat-turn { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: #f3f6fa; overflow-wrap: anywhere; }
+  .chat-turn.user { margin-left: 28px; background: #eaf1fd; }
+  .chat-turn.user p { white-space: pre-wrap; }
+  .chat-turn.clarification { border-left: 3px solid #ad6916; background: #fff8eb; }
+  .chat-turn h3:first-child { margin-top: 0; }
 
   h2 {
     font-size: 18px;
@@ -224,18 +242,17 @@
   hidden
   aria-label="Panel CACM SQL Assistant"
 >
-  <h2>CACM SQL Assistant</h2>
+  <header class="panel-header">
+    <h2>CACM Assistant</h2>
+    <div class="header-actions">
+      <button id="new-chat" type="button">Chat baru</button>
+      <button id="settings" type="button" aria-label="Pengaturan" title="Pengaturan" aria-controls="settings-view" aria-expanded="false">⚙</button>
+      <button id="close" type="button" aria-label="Sembunyikan" title="Sembunyikan">−</button>
+    </div>
+  </header>
 
-  <p class="tag">
-    APPROVED SCENARIO · COPILOT STUDIO · AST VALIDATION
-  </p>
-
-  <p>
-    Skenario approved menggunakan SQL berdasarkan skenario approve dan dapat dijalankan
-    otomatis. 
-    Atau pengguna dapat melakukan input prompt bebas dikirim ke Copilot dan tetap memerlukan
-    Run manual.
-  </p>
+  <div id="settings-view" hidden>
+  <h3>Pengaturan koneksi</h3>
 
   <label for="gateway">Gateway API</label>
   <input id="gateway" value="/cacm-api" readonly>
@@ -252,8 +269,12 @@
       Muat koneksi setelah login SQLPad
     </option>
   </select>
+  <p id="settings-status" role="status"></p>
+  </div>
 
-  <label for="samples">Skenario approved</label>
+  <div id="chat-view">
+  <div class="toolbar">
+  <label for="samples">Pilih skenario (opsional)</label>
   <select id="samples">
     <option value="">
       Muat daftar skenario terlebih dahulu
@@ -270,11 +291,15 @@
 
   <div id="parameterFields"></div>
 </div>
+  <p id="autorun-note" hidden>Skenario ini dapat berjalan otomatis setelah editor siap.</p>
+  </div>
 
-  <label for="prompt">Permintaan analisis</label>
+  <div id="details" role="log" aria-label="Riwayat percakapan"></div>
+  <div class="composer">
+  <label id="prompt-label" for="prompt">Pesan</label>
   <textarea
     id="prompt"
-    placeholder="Pilih skenario approved atau tulis prompt bebas untuk Copilot..."
+    placeholder="Tulis pertanyaan analisis…"
   ></textarea>
 
   <div class="row">
@@ -284,18 +309,10 @@
       type="button"
       disabled
     >
-      Siapkan query
+      Kirim
     </button>
 
-    <button id="close" type="button">
-      Tutup
-    </button>
   </div>
-
-  <p>
-    Skenario approved akan autorun satu kali setelah editor siap.
-    Analisis baru dari Copilot tidak dijalankan otomatis.
-  </p>
 
   <div
     id="status"
@@ -303,15 +320,10 @@
     role="status"
     aria-live="polite"
   >
-    Login SQLPad, lalu muat skenario dan koneksi.
+    Pilih skenario atau tulis pertanyaan analisis.
   </div>
-
-  <div id="details"></div>
-
-  <details>
-    <summary>JSON respons middleware</summary>
-    <pre id="json">Belum tersedia.</pre>
-  </details>
+  </div>
+  </div>
 </section>`;
 
     document.body.append(host);
@@ -324,7 +336,22 @@
     let scenarios = [];
     let busy = false;
     let changed = false;
+    const CHAT = 'cacm-ai-chat-v1';
     let chatSessionId = null;
+    let history = [];
+    let needsClarification = false;
+    let sessionExpired = false;
+    let preferredConnectionId = '';
+
+    function persistChat() {
+        try {
+            sessionStorage.setItem(CHAT, JSON.stringify({
+                chatSessionId, history, sessionExpired, preferredConnectionId
+            }));
+        } catch {
+            // Chat tetap bisa dipakai ketika penyimpanan tab tidak tersedia.
+        }
+    }
 
     try {
     sessionStorage.removeItem(LEGACY_LAST);
@@ -569,16 +596,16 @@ function collectScenarioParameters() {
         sessionStorage.removeItem(LAST);
     } catch {}
     }
-    
-    chatSessionId = null;
+
     function resetAnalysisForm() {
     const invalidatePendingRequest = busy;
 
     $('samples').value = '';
     $('prompt').value = '';
     $('prompt').readOnly = false;
+    $('autorun-note').hidden = true;
     $('details').replaceChildren();
-    $('json').textContent = 'Belum tersedia.';
+    setClarification(false);
 
     clearScenarioParameters();
 
@@ -631,7 +658,7 @@ function collectScenarioParameters() {
             }
 
             if (!response.ok) {
-                throw new Error(
+                const error = new Error(
                     'HTTP ' +
                     response.status +
                     ': ' +
@@ -641,6 +668,8 @@ function collectScenarioParameters() {
                         data
                     )
                 );
+                error.code = data.detail?.code;
+                throw error;
             }
 
             return data;
@@ -648,44 +677,63 @@ function collectScenarioParameters() {
             clearTimeout(timer);
         }
     }
-        async function sendChatTurn(prompt) {
-        const sessionsUrl = gateway() + '/api/chat/sessions';
 
+    async function sendChatTurn(prompt) {
+        const url = gateway() + '/api/chat/sessions';
         if (!chatSessionId) {
-            const session = await fetchJSON(sessionsUrl, { method: 'POST' });
-
+            const session = await fetchJSON(url, { method: 'POST' });
             if (changed) throw new Error('Input berubah. Kirim ulang.');
             if (typeof session.session_id !== 'string' || !session.session_id) {
                 throw new Error('Gateway tidak mengembalikan ID sesi chat.');
             }
-
             chatSessionId = session.session_id;
+            persistChat();
         }
-
-        const turn = await fetchJSON(
-            `${sessionsUrl}/${encodeURIComponent(chatSessionId)}/messages`,
-            {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ message: prompt })
-            }
-        );
-
+        const turn = await fetchJSON(url + '/' + encodeURIComponent(chatSessionId) + '/messages', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: prompt })
+        });
         if (turn.gateway_result?.source !== 'copilot_chat') {
             throw new Error('Respons sesi chat tidak sesuai.');
         }
-
         return turn.gateway_result;
     }
 
-    function showResponse(data) {
-        $('json').textContent = JSON.stringify(
-            data,
-            null,
-            2
-        );
+    function setClarification(required) {
+        needsClarification = required;
+        const scenarioSelected = Boolean($('samples').value);
+        $('prompt-label').textContent = required && !scenarioSelected
+            ? 'Jawaban klarifikasi' : 'Pesan';
+        $('prompt').placeholder = required
+            ? 'Tulis jawaban untuk pertanyaan di atas…' : 'Tulis pertanyaan analisis…';
+        $('send').textContent = scenarioSelected ? 'Siapkan query'
+            : (required ? 'Kirim jawaban' : 'Kirim');
+    }
 
-        $('details').replaceChildren();
+    function rememberTurn(turn) {
+        history.push(turn);
+        if (history.length > 24) history.shift();
+        persistChat();
+        renderTurn(turn);
+        if ($('details').children.length > 24) $('details').firstElementChild.remove();
+    }
+
+    function renderTurn(turn) {
+        const card = document.createElement('article');
+        card.className = 'chat-turn ' + (turn.data ? 'assistant' : 'user');
+        $('details').append(card);
+        if (turn.data) {
+            showResponse(turn.data, card);
+        } else {
+            const body = document.createElement('p');
+            body.textContent = turn.text;
+            card.append(body);
+        }
+        $('details').scrollTop = $('details').scrollHeight;
+    }
+
+    function showResponse(data, card) {
 
         const agentResponse = data.agent_response || {
             interpretation:
@@ -696,8 +744,10 @@ function collectScenarioParameters() {
         const interpretationTitle =
             document.createElement('h3');
 
-        interpretationTitle.textContent =
-            'Interpretasi';
+        const clarification = agentResponse.status === 'PERLU_KLARIFIKASI';
+        card.classList.toggle('clarification', clarification);
+        interpretationTitle.textContent = clarification ? 'Lengkapi informasi untuk menyiapkan query'
+            : (data.ready_for_editor ? 'Draf SQL siap' : 'Jawaban CACM Assistant');
 
         const interpretation =
             document.createElement('p');
@@ -705,7 +755,7 @@ function collectScenarioParameters() {
         interpretation.textContent =
             agentResponse.interpretation;
 
-        $('details').append(
+        card.append(
             interpretationTitle,
             interpretation
         );
@@ -731,7 +781,7 @@ function collectScenarioParameters() {
                 questionList.append(listItem);
             }
 
-            $('details').append(
+            card.append(
                 questionTitle,
                 questionList
             );
@@ -783,7 +833,7 @@ function collectScenarioParameters() {
                 securityGrid.append(check);
             }
 
-            $('details').append(
+            card.append(
                 securityTitle,
                 securityGrid
             );
@@ -796,24 +846,25 @@ function collectScenarioParameters() {
                 (data.referenced_tables || [])
                     .join(', ');
 
-            $('details').append(references);
+            card.append(references);
         }
 
-        if (data.resolved_parameters) {
+        const resolved = data.resolved_parameters || agentResponse.scenario_parameters;
+        if (resolved && Object.keys(resolved).length) {
             const parameters =
                 document.createElement('p');
 
             parameters.textContent =
                 'Parameter: ' +
                 Object.entries(
-                    data.resolved_parameters
+                    resolved
                 )
                     .map(([name, value]) =>
                         name + '=' + value
                     )
                     .join(', ');
 
-            $('details').append(parameters);
+            card.append(parameters);
         }
 
         if (
@@ -886,7 +937,7 @@ function collectScenarioParameters() {
             table.append(tableBody);
             tableWrapper.append(table);
 
-            $('details').append(
+            card.append(
                 previewTitle,
                 tableWrapper
             );
@@ -901,7 +952,7 @@ function collectScenarioParameters() {
                     data.row_limit +
                     ' baris.';
 
-                $('details').append(note);
+                card.append(note);
             }
         }
 
@@ -918,8 +969,16 @@ function collectScenarioParameters() {
                 ' baris. Preview dapat terpotong oleh ' +
                 'batas middleware.';
 
-            $('details').append(expectedRows);
+            card.append(expectedRows);
         }
+
+        const jsonDetails = document.createElement('details');
+        const summary = document.createElement('summary');
+        const pre = document.createElement('pre');
+        summary.textContent = 'Lihat JSON respons';
+        pre.textContent = JSON.stringify(data, null, 2);
+        jsonDetails.append(summary, pre);
+        card.append(jsonDetails);
     }
 
     function option(select, value, text) {
@@ -933,11 +992,10 @@ function collectScenarioParameters() {
     }
 
     async function load() {
+        if ($('load').disabled) return;
         $('load').disabled = true;
-
-        message(
-            'Memuat skenario approved dan koneksi SQLPad…'
-        );
+        $('settings-status').textContent = 'Memuat skenario dan koneksi…';
+        const previousConnection = $('connection').value || preferredConnectionId;
 
         try {
             const [scenarioResponse, connectionResponse] =
@@ -970,7 +1028,7 @@ function collectScenarioParameters() {
             option(
                 $('samples'),
                 '',
-                'Prompt bebas ke Copilot (Run manual)'
+                'Tanpa skenario · chat bebas'
             );
 
             for (const scenario of scenarios) {
@@ -1010,7 +1068,9 @@ function collectScenarioParameters() {
                 );
             }
 
-            if (
+            if (sqliteConnections.some(connection => connection.id === previousConnection)) {
+                $('connection').value = previousConnection;
+            } else if (
                 sqliteConnections.some(
                     connection =>
                         connection.id === 'dummy'
@@ -1019,20 +1079,18 @@ function collectScenarioParameters() {
                 $('connection').value = 'dummy';
             }
 
-            $('send').disabled = false;
-
-            message(
-                'Siap. Pilih skenario untuk autorun ' +
-                'atau tulis prompt bebas untuk Copilot.',
-                'ok'
-            );
+            $('send').disabled = busy || sessionExpired;
+            $('settings-status').textContent = 'Skenario dan koneksi siap.';
+            clearScenarioParameters();
+            $('autorun-note').hidden = true;
+            $('prompt').readOnly = false;
+            setClarification(needsClarification);
+            if (!history.length) message('Pilih skenario atau tulis pertanyaan analisis.');
         } catch (error) {
             $('send').disabled = true;
 
-            message(
-                error.message,
-                'error'
-            );
+            $('settings-status').textContent = error.message;
+            message('Koneksi belum siap. Buka Pengaturan ⚙ dan muat ulang.', 'error');
         } finally {
             $('load').disabled = false;
         }
@@ -1055,10 +1113,34 @@ function collectScenarioParameters() {
 };
 
 $('close').onclick = () => {
-    clearTransientRequest();
-    resetAnalysisForm();
     $('panel').hidden = true;
 };
+
+    $('settings').onclick = () => {
+        const opening = $('settings-view').hidden;
+        $('settings-view').hidden = !opening;
+        $('chat-view').hidden = opening;
+        $('settings').setAttribute('aria-expanded', String(opening));
+    };
+
+    $('new-chat').onclick = async () => {
+        if (busy) return;
+        const previous = chatSessionId;
+        chatSessionId = null;
+        sessionExpired = false;
+        history = [];
+        persistChat();
+        resetAnalysisForm();
+        if (previous) {
+            try {
+                await fetchJSON(gateway() + '/api/chat/sessions/' + encodeURIComponent(previous), {
+                    method: 'DELETE'
+                });
+            } catch {
+                // Sesi lokal sudah baru. Gateway membersihkan sesi lama saat kedaluwarsa.
+            }
+        }
+    };
 
     $('load').onclick = load;
 
@@ -1085,6 +1167,7 @@ $('close').onclick = () => {
                 'ok'
             );
         } else {
+            clearScenarioParameters();
             $('prompt').value = '';
             $('prompt').readOnly = false;
 
@@ -1094,6 +1177,8 @@ $('close').onclick = () => {
             );
         }
 
+        $('autorun-note').hidden = !scenario;
+        setClarification(needsClarification);
         changed = true;
     };
 
@@ -1102,6 +1187,8 @@ $('close').onclick = () => {
     };
 
     $('connection').onchange = () => {
+        preferredConnectionId = $('connection').value;
+        persistChat();
         changed = true;
     };
 
@@ -1111,7 +1198,7 @@ $('close').onclick = () => {
     };
 
     $('send').onclick = async () => {
-        if (busy) return;
+        if (busy || sessionExpired) return;
 
         const prompt =
             $('prompt').value.trim();
@@ -1165,6 +1252,8 @@ $('close').onclick = () => {
         busy = true;
         changed = false;
         $('send').disabled = true;
+        $('new-chat').disabled = true;
+        $('load').disabled = true;
 
         message(
             scenario
@@ -1172,8 +1261,7 @@ $('close').onclick = () => {
                 : 'Copilot memproses prompt…'
         );
 
-        $('details').replaceChildren();
-        $('json').textContent = 'Menunggu respons.';
+        rememberTurn({ text: scenario ? scenario.scenario_name : prompt });
 
         try {
             const data = scenario
@@ -1207,8 +1295,6 @@ $('close').onclick = () => {
                 );
             }
 
-            showResponse(data);
-
             if (
                 ![
                     'mock_fixture',
@@ -1233,18 +1319,21 @@ $('close').onclick = () => {
                     'keamanan middleware.'
                 );
             }
+
+            rememberTurn({ data });
+            setClarification(!scenario && data.agent_response?.status === 'PERLU_KLARIFIKASI');
+            if (!scenario) $('prompt').value = '';
+
             if (data.ready_for_editor !== true) {
-                if (data.agent_response?.status === 'PERLU_KLARIFIKASI') {
-                    if (!scenario) {
-                        $('prompt').value = '';
-                        $('prompt').focus();
-                    }
-                    message('Jawab pertanyaan klarifikasi di panel ini, lalu klik Siapkan query.');
+                if (needsClarification) {
+                    message('Jawab pertanyaan di atas untuk melanjutkan.');
+                    $('prompt').focus();
                 } else {
                     message(data.display_message || 'Belum ada draf untuk dibuka.');
                 }
                 return;
             }
+
             const approvedAutorun = Boolean(
                 scenario &&
                 data.source ===
@@ -1266,11 +1355,7 @@ $('close').onclick = () => {
             const queryPrefix =
                 approvedAutorun
                     ? '[APPROVED PILOT] '
-                    : (
-                        data.ready_for_editor
-                            ? '[AI DRAFT] '
-                            : '[KLARIFIKASI] '
-                    );
+                    : '[AI DRAFT] ';
 
             const tags = approvedAutorun
                 ? [
@@ -1335,18 +1420,7 @@ $('close').onclick = () => {
                         'Membuka editor dan ' +
                         'menyiapkan autorun…'
                     )
-                    : (
-                        data.ready_for_editor
-                            ? (
-                                'Draf valid. ' +
-                                'Membuka editor untuk ' +
-                                'Run manual…'
-                            )
-                            : (
-                                'Klarifikasi tersimpan ' +
-                                'sebagai komentar.'
-                            )
-                    ),
+                    : 'Draf valid. Membuka editor untuk Run manual…',
                 'ok'
             );
 
@@ -1357,6 +1431,13 @@ $('close').onclick = () => {
                 )
             );
         } catch (error) {
+            if (error.code === 'CHAT_SESSION_NOT_FOUND') {
+                chatSessionId = null;
+                sessionExpired = true;
+                persistChat();
+                message('Sesi chat sudah berakhir. Salin jawaban bila perlu, lalu klik Chat baru.', 'error');
+                return;
+            }
             message(
                 'Tidak membuka editor: ' +
                 error.message,
@@ -1364,7 +1445,9 @@ $('close').onclick = () => {
             );
         } finally {
             busy = false;
-            $('send').disabled = false;
+            $('send').disabled = sessionExpired || !$('connection').value;
+            $('new-chat').disabled = false;
+            $('load').disabled = false;
         }
     };
 
@@ -1442,6 +1525,25 @@ $('close').onclick = () => {
     }
 
     try {
+        const chat = JSON.parse(sessionStorage.getItem(CHAT) || 'null');
+        if (chat) {
+            chatSessionId = typeof chat.chatSessionId === 'string' ? chat.chatSessionId : null;
+            history = Array.isArray(chat.history) ? chat.history.slice(-24) : [];
+            sessionExpired = chat.sessionExpired === true;
+            preferredConnectionId = typeof chat.preferredConnectionId === 'string'
+                ? chat.preferredConnectionId : '';
+            history.forEach(renderTurn);
+            const lastResponse = history.filter(turn => turn.data).at(-1)?.data;
+            setClarification(lastResponse?.agent_response?.status === 'PERLU_KLARIFIKASI');
+            if (sessionExpired) {
+                message('Sesi chat sudah berakhir. Klik Chat baru.', 'error');
+            }
+        }
+    } catch {
+        // Mulai tanpa riwayat jika data tab tidak dapat dibaca.
+    }
+
+    try {
         const last = JSON.parse(
             sessionStorage.getItem(LAST) ||
             'null'
@@ -1456,7 +1558,10 @@ $('close').onclick = () => {
             $('panel').hidden = false;
             $('prompt').value = '';
             $('prompt').readOnly = false;
-            showResponse(last.data);
+            if (!history.some(turn => turn.data?.request_id === last.data.request_id)) {
+                rememberTurn({ data: last.data });
+            }
+            void load();
 
             if (
                 last.autorunPending && !last.autorunTriggered
