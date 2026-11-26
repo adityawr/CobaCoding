@@ -90,6 +90,12 @@
   .chat-turn.user p { white-space: pre-wrap; }
   .chat-turn.clarification { border-left: 3px solid #ad6916; background: #fff8eb; }
   .chat-turn h3:first-child { margin-top: 0; }
+  .response-text h4 { font-size: 13px; margin: 12px 0 4px; }
+  .response-text p { white-space: pre-line; }
+  .response-text ul, .response-text ol { padding-inline-start: 22px; }
+  .response-text li + li { margin-top: 4px; }
+  .response-text pre { overflow: auto; }
+  .clarification-example { border-top: 1px solid #ead7b8; margin-top: 10px; padding-top: 2px; }
 
   h2 {
     font-size: 18px;
@@ -722,9 +728,10 @@ function collectScenarioParameters() {
     }
 
     function renderTurn(turn) {
+        const details = $('details');
         const card = document.createElement('article');
         card.className = 'chat-turn ' + (turn.data ? 'assistant' : 'user');
-        $('details').append(card);
+        details.append(card);
         if (turn.data) {
             showResponse(turn.data, card);
         } else {
@@ -732,7 +739,124 @@ function collectScenarioParameters() {
             body.textContent = turn.text;
             card.append(body);
         }
-        $('details').scrollTop = $('details').scrollHeight;
+        if (turn.data?.agent_response?.status === 'PERLU_KLARIFIKASI') {
+            details.scrollTop += card.getBoundingClientRect().top - details.getBoundingClientRect().top;
+        } else {
+            details.scrollTop = details.scrollHeight;
+        }
+    }
+
+    function appendResponseInline(parent, text) {
+        const parts = /\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;
+        let end = 0;
+        for (const match of text.matchAll(parts)) {
+            parent.append(text.slice(end, match.index));
+            const element = document.createElement(match[1] === undefined ? 'code' : 'strong');
+            element.textContent = match[1] ?? match[2];
+            parent.append(element);
+            end = match.index + match[0].length;
+        }
+        parent.append(text.slice(end));
+    }
+
+    function responseBlocks(text) {
+        const blocks = [];
+        const lines = text.replace(/\r\n?/g, '\n').split('\n');
+        let paragraph = null;
+        let list = null;
+        let code = null;
+
+        for (const line of lines) {
+            const trimmed = line.trim();
+            if (code) {
+                if (/^`{3,}\s*$/.test(trimmed)) code = null;
+                else code.append(line + '\n');
+                continue;
+            }
+            const heading = /^#{1,6}\s+(.+)$/.exec(trimmed);
+            const item = /^([-*+]|\d+\.)\s+(.+)$/.exec(trimmed);
+            if (!trimmed || heading || item || trimmed.startsWith('```')) {
+                paragraph = null;
+            }
+            if (!item && trimmed) list = null;
+
+            if (trimmed.startsWith('```')) {
+                code = document.createElement('pre');
+                blocks.push(code);
+            } else if (heading) {
+                const title = document.createElement('h4');
+                appendResponseInline(title, heading[1]);
+                blocks.push(title);
+            } else if (item) {
+                const tag = /\d/.test(item[1]) ? 'OL' : 'UL';
+                if (list?.tagName !== tag) {
+                    list = document.createElement(tag);
+                    if (tag === 'OL') list.start = Number.parseInt(item[1], 10);
+                    blocks.push(list);
+                }
+                const entry = document.createElement('li');
+                appendResponseInline(entry, item[2]);
+                list.append(entry);
+            } else if (trimmed) {
+                if (!paragraph) {
+                    paragraph = document.createElement('p');
+                    blocks.push(paragraph);
+                } else {
+                    paragraph.append('\n');
+                }
+                appendResponseInline(paragraph, trimmed);
+            }
+        }
+        return blocks;
+    }
+
+    function renderInterpretation(card, text, clarification) {
+        const response = document.createElement('div');
+        response.className = 'response-text';
+        card.append(response);
+        const blocks = responseBlocks(text);
+        const parameters = clarification ? blocks.findIndex(block =>
+            block.tagName === 'H4' && /^parameter\s*\/\s*filter:?$/i.test(block.textContent.trim())
+        ) : -1;
+        const nextHeading = blocks.findIndex((block, index) => index > parameters && block.tagName === 'H4');
+        const end = nextHeading === -1 ? blocks.length : nextHeading;
+        const choices = parameters === -1 ? [] : blocks.slice(parameters + 1, end);
+        const explicitQuestion = choices.some(block =>
+            block.textContent.includes('?') || /(?:^|\n)apakah\b[^\n]*:\s*$/im.test(block.textContent)
+        );
+        if (!explicitQuestion) {
+            response.append(...blocks);
+            return false;
+        }
+        blocks[parameters].textContent = 'Pilihan klarifikasi';
+        const example = blocks.findIndex(block =>
+            block.tagName === 'P' && /^silakan jawab,? misalnya:/i.test(block.textContent.trim())
+        );
+        const exampleBlocks = example === -1 ? [] : [blocks[example]];
+        if (
+            example !== -1 &&
+            /^silakan jawab,? misalnya:$/i.test(blocks[example].textContent.trim()) &&
+            blocks[example + 1]?.tagName === 'P'
+        ) {
+            exampleBlocks.push(blocks[example + 1]);
+        }
+        const highlighted = [blocks[parameters], ...choices.filter(block => !exampleBlocks.includes(block))];
+        response.append(...highlighted);
+        if (exampleBlocks.length) {
+            const exampleBox = document.createElement('div');
+            exampleBox.className = 'clarification-example';
+            exampleBox.append(...exampleBlocks);
+            response.append(exampleBox);
+        }
+        const remainder = blocks.filter(block => !highlighted.includes(block) && !exampleBlocks.includes(block));
+        if (remainder.length) {
+            const details = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = 'Lihat konteks analisis';
+            details.append(summary, ...remainder);
+            response.append(details);
+        }
+        return true;
     }
 
     function showResponse(data, card) {
@@ -751,21 +875,13 @@ function collectScenarioParameters() {
         interpretationTitle.textContent = clarification ? 'Lengkapi informasi untuk menyiapkan query'
             : (data.ready_for_editor ? 'Draf SQL siap' : 'Jawaban CACM Assistant');
 
-        const interpretation =
-            document.createElement('p');
-
-        interpretation.textContent =
-            agentResponse.interpretation;
-
-        card.append(
-            interpretationTitle,
-            interpretation
-        );
-
-        if (
-            Array.isArray(agentResponse.questions) &&
-            agentResponse.questions.length
-        ) {
+        card.append(interpretationTitle);
+        const hasClarificationChoices = renderInterpretation(card, agentResponse.interpretation || '', clarification);
+        const gatewayQuestions = Array.isArray(agentResponse.questions) ? agentResponse.questions : [];
+        const questions = hasClarificationChoices
+            ? gatewayQuestions.filter(question => question !== 'Agent membutuhkan informasi bisnis tambahan sebelum membuat SQL.')
+            : gatewayQuestions;
+        if (questions.length) {
             const questionTitle =
                 document.createElement('h3');
 
@@ -775,11 +891,11 @@ function collectScenarioParameters() {
             const questionList =
                 document.createElement('ul');
 
-            for (const question of agentResponse.questions) {
+            for (const question of questions) {
                 const listItem =
                     document.createElement('li');
 
-                listItem.textContent = question;
+                appendResponseInline(listItem, question);
                 questionList.append(listItem);
             }
 
@@ -1328,7 +1444,7 @@ function collectScenarioParameters() {
             if (data.ready_for_editor !== true) {
                 if (needsClarification) {
                     message('Jawab pertanyaan di atas untuk melanjutkan.');
-                    $('prompt').focus();
+                    $('prompt').focus({ preventScroll: true });
                 } else {
                     message(data.display_message || 'Belum ada draf untuk dibuka.');
                 }
