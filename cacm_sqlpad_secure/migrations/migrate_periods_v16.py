@@ -17,6 +17,34 @@ PROFILE_PERIOD = "periode_penilaian"
 CALENDAR_YEARS = range(2025, 2028)
 KINDS = {"Tahunan": (1, 12, ""), "Semesteran": (2, 6, "-S"), "Triwulanan": (4, 3, "-TW")}
 PERIOD_COLUMNS = (PERIOD_KEY, "tahun", "jenis_periode", "nomor_periode", "tanggal_mulai", "tanggal_selesai")
+PERIOD_ID_SQL = """
+    CASE jenis_periode
+        WHEN 'Tahunan' THEN printf('PER-%04d', tahun)
+        WHEN 'Semesteran' THEN printf('PER-%04d-S%d', tahun, nomor_periode)
+        WHEN 'Triwulanan' THEN printf('PER-%04d-TW%d', tahun, nomor_periode)
+    END
+""".strip()
+PERIOD_CONSTRAINT = f"""
+    CONSTRAINT cacm_period_id_v16 CHECK (
+        (tahun BETWEEN 1 AND 9999) IS TRUE
+        AND (CASE jenis_periode
+            WHEN 'Tahunan' THEN nomor_periode = 1
+            WHEN 'Semesteran' THEN nomor_periode IN (1, 2)
+            WHEN 'Triwulanan' THEN nomor_periode IN (1, 2, 3, 4)
+            ELSE 0
+        END) IS TRUE
+        AND id_periode IS ({PERIOD_ID_SQL})
+    )
+""".strip()
+LEGACY_PERIOD_ID_CHECK = re.compile(
+    r"""
+    (?:\bCONSTRAINT\s+(?:"[^"]+"|[A-Z_][A-Z_0-9]*)\s+)?
+    \bCHECK\s*\(\s*id_periode\s+GLOB\s+'PER-\[0-9\]\*'
+    \s+AND\s+substr\s*\(\s*id_periode\s*,\s*5\s*\)\s+NOT\s+GLOB\s+'\*\[\^0-9\]\*'
+    \s+AND\s+length\s*\(\s*substr\s*\(\s*id_periode\s*,\s*5\s*\)\s*\)\s*>=\s*\d+\s*\)
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 
 
 def identifier(name):
@@ -56,8 +84,10 @@ def rebuild_table(connection, table, constraint):
         (table,),
     ).fetchall()
 
-    # Older databases may restrict the master to annual and semester records.
+    replaced_legacy_check = 0
     if table == PERIOD:
+        original_sql, replaced_legacy_check = LEGACY_PERIOD_ID_CHECK.subn(constraint, original_sql)
+        # Older databases may restrict the master to annual and semester records.
         original_sql = re.sub(
             r"""(\bjenis_periode["`\]]?\s+IN\s*\(\s*['"](?:Tahunan|Semesteran)['"]\s*,\s*['"](?:Tahunan|Semesteran)['"])(\s*\))""",
             r"\1, 'Triwulanan'\2",
@@ -65,20 +95,25 @@ def rebuild_table(connection, table, constraint):
             flags=re.IGNORECASE,
         )
     definition_start = original_sql.index("(")
-    definition_end = original_sql.rindex(")")
     temporary = identifier(f"_cacm_v16_{table}")
-    definition = (
-        original_sql[definition_start:definition_end]
-        + ",\n    " + constraint + original_sql[definition_end:]
-    )
+    definition = original_sql[definition_start:]
+    if not replaced_legacy_check:
+        definition_end = definition.rindex(")")
+        definition = definition[:definition_end] + ",\n    " + constraint + definition[definition_end:]
     connection.execute(f"CREATE TABLE {temporary} {definition}")
-    columns = ", ".join(
-        identifier(row[1])
+    columns = [
+        row[1]
         for row in connection.execute(f"PRAGMA table_xinfo({identifier(table)})")
         if row[6] == 0
+    ]
+    destination = ", ".join(map(identifier, columns))
+    # The old table rejects suffixed IDs, so convert them as the rows are copied.
+    source = ", ".join(
+        PERIOD_ID_SQL if table == PERIOD and column == PERIOD_KEY else identifier(column)
+        for column in columns
     )
     connection.execute(
-        f"INSERT INTO {temporary} ({columns}) SELECT {columns} FROM {identifier(table)}"
+        f"INSERT INTO {temporary} ({destination}) SELECT {source} FROM {identifier(table)}"
     )
     connection.execute(f"DROP TABLE {identifier(table)}")
     connection.execute(f"ALTER TABLE {temporary} RENAME TO {identifier(table)}")
@@ -167,23 +202,11 @@ def migrate(connection, overrides):
         references = list(references_to_period(connection))
         for table, column in references:
             remap(connection, table, column, mapping)
-        remap(connection, PERIOD, PERIOD_KEY, mapping)
-
         period_sql = connection.execute(
             "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?", (PERIOD,)
         ).fetchone()[0]
         if "cacm_period_id_v16" not in period_sql:
-            rebuild_table(connection, PERIOD, """
-                CONSTRAINT cacm_period_id_v16 CHECK (
-                    tahun BETWEEN 1 AND 9999 AND CASE jenis_periode
-                        WHEN 'Tahunan' THEN nomor_periode = 1 AND id_periode = printf('PER-%04d', tahun)
-                        WHEN 'Semesteran' THEN nomor_periode BETWEEN 1 AND 2
-                            AND id_periode = printf('PER-%04d-S%d', tahun, nomor_periode)
-                        WHEN 'Triwulanan' THEN nomor_periode BETWEEN 1 AND 4
-                            AND id_periode = printf('PER-%04d-TW%d', tahun, nomor_periode)
-                        ELSE 0
-                    END
-                )""".strip())
+            rebuild_table(connection, PERIOD, PERIOD_CONSTRAINT)
         connection.executemany(
             f"INSERT INTO {PERIOD} ({', '.join(PERIOD_COLUMNS)}) VALUES (?, ?, ?, ?, ?, ?) "
             f"ON CONFLICT ({PERIOD_KEY}) DO NOTHING",
