@@ -11,8 +11,8 @@
       "id_periode": {
         "type": "enum",
         "required": true,
-        "default": "PER-002",
-        "allowed_values": ["PER-001", "PER-002", "PER-003"]
+        "default": "PER-2026-S1",
+        "allowed_values": ["PER-2025", "PER-2026-S1", "PER-2026-S2"]
       },
       "kode_sektor": {
         "type": "enum",
@@ -41,8 +41,8 @@
       "id_periode": {
         "type": "enum",
         "required": true,
-        "default": "PER-002",
-        "allowed_values": ["PER-001", "PER-002", "PER-003"]
+        "default": "PER-2026-S1",
+        "allowed_values": ["PER-2025", "PER-2026-S1", "PER-2026-S2"]
       },
       "prefix_entitas": {
         "type": "enum",
@@ -77,8 +77,8 @@
       "id_periode": {
         "type": "enum",
         "required": true,
-        "default": "PER-002",
-        "allowed_values": ["PER-001", "PER-002", "PER-003"]
+        "default": "PER-2026-S1",
+        "allowed_values": ["PER-2025", "PER-2026-S1", "PER-2026-S2"]
       },
       "prefix_entitas": {
         "type": "enum",
@@ -113,8 +113,8 @@
       "id_periode": {
         "type": "enum",
         "required": true,
-        "default": "PER-002",
-        "allowed_values": ["PER-001", "PER-002", "PER-003"]
+        "default": "PER-2026-S1",
+        "allowed_values": ["PER-2025", "PER-2026-S1", "PER-2026-S2"]
       },
       "prefix_entitas": {
         "type": "enum",
@@ -157,11 +157,11 @@
         "required": true,
         "require_explicit_input": true,
         "display_name": "Periode pelaporan",
-        "allowed_values": ["PER-001", "PER-002", "PER-003"],
+        "allowed_values": ["PER-2025", "PER-2026-S1", "PER-2026-S2"],
         "allowed_options": [
-          {"value": "PER-001", "label": "Tahunan 2025"},
-          {"value": "PER-002", "label": "Semester 1 tahun 2026"},
-          {"value": "PER-003", "label": "Semester 2 tahun 2026"}
+          {"value": "PER-2025", "label": "Tahunan 2025"},
+          {"value": "PER-2026-S1", "label": "Semester 1 tahun 2026"},
+          {"value": "PER-2026-S2", "label": "Semester 2 tahun 2026"}
         ]
       },
       "status_entitas": {

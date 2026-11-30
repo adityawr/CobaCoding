@@ -6,3 +6,4 @@ autosync.sh
 autosync.log
 .env
 node_modules/
+/sqlpad-db/*.pre-v16-*.bak

@@ -157,7 +157,7 @@ def test_approved_scenario_executes_defaults(
         result["resolved_parameters"][
             "id_periode"
         ],
-        "PER-002",
+        "PER-2026-S1",
     )
     self.assertIsNotNone(
         result["preview"]
@@ -183,7 +183,7 @@ def test_scenario_accepts_allowed_period(
         result["resolved_parameters"][
             "id_periode"
         ],
-        "PER-003",
+        "PER-2026-S2",
     )
 
 def test_scenario_rejects_injection(

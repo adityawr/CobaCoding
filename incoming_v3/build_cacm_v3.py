@@ -688,9 +688,15 @@ def main(src: str, dst: str) -> None:
 
     # ---- periode triwulan
     tw_rows = []
+    periods = {
+        (year, kind, number): period_id
+        for period_id, year, kind, number in cur.execute(
+            "SELECT id_periode, tahun, jenis_periode, nomor_periode FROM periode_penilaian"
+        )
+    }
     for (y, q) in QUARTERS:
-        per = "PER-001" if y == 2025 else ("PER-002" if (y, q) in ((2026, 1), (2026, 2)) else
-                                          ("PER-003" if y == 2026 else None))
+        parent = (y, "Tahunan", 1) if y == 2025 else (y, "Semesteran", (q + 1) // 2)
+        per = periods.get(parent)
         tw_rows.append((f"TW-{y}-{q}", y, q, iso(q_start(y, q)), iso(q_end(y, q)), per))
     cur.executemany("INSERT INTO periode_triwulan VALUES (?,?,?,?,?,?)", tw_rows)
     TW = [r[0] for r in tw_rows]
@@ -1573,7 +1579,7 @@ def main(src: str, dst: str) -> None:
         ("ambang_kontrol", "kontrol_kepatuhan.ambang_pengujian adalah parameter sintetis untuk pengujian CACM, "
                            "bukan ambang dalam regulasi."),
         ("konsistensi_v2", "Rasio TW-2026-2 pada rasio_bank_triwulanan, rasio_asuransi_triwulanan, dan "
-                           "rasio_nonbank_triwulanan sama dengan faktor_risiko_* PER-002 untuk entitas sintetis."),
+                           "rasio_nonbank_triwulanan sama dengan faktor_risiko_* periode Semester 1 2026 untuk entitas sintetis."),
         ("anomali", "Pola anomali yang sengaja ditanam tercatat di kunci_anomali_sintetis sebagai kunci jawaban "
                     "pengujian skenario. Tabel ini tidak untuk allowlist agent."),
         ("seed_v3", f"Generator build_cacm_v3.py seed {SEED}; hasil deterministik."),

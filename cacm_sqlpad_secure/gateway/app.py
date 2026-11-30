@@ -279,6 +279,9 @@ def resolve_scenario_parameters(
                 missing.append(parameter_name)
             continue
 
+        if parameter_name == "id_periode":
+            value = {"PER-001": "PER-2025", "PER-002": "PER-2026-S1", "PER-003": "PER-2026-S2"}.get(value, value)
+
         parameter_type = specification.get("type", "enum")
         if parameter_type == "enum":
             allowed_values = specification.get("allowed_values", [])
