@@ -123,7 +123,7 @@ def profile_period_id(value, old_ids, valid_ids, overrides):
     annual = re.fullmatch(r"(?:TAHUN(?:AN)? )?(\d{4})(?: TAHUNAN)?", normalized)
     if annual:
         return canonical_id(annual[1], "Tahunan", 1)
-    period_type = r"(SEMESTER(?:AN)?|S|TRIWULAN(?:AN)?|TW|Q)\s*([1-4]|IV|III|II|I)"
+    period_type = r"(SEMESTER(?:AN)?|S|H|TRIWULAN(?:AN)?|TW|Q)\s*([1-4]|IV|III|II|I)"
     year_first = re.fullmatch(r"(\d{4})\s*" + period_type, normalized)
     period_first = re.fullmatch(period_type + r"\s*(?:TAHUN )?(\d{4})", normalized)
     if year_first:
@@ -132,7 +132,7 @@ def profile_period_id(value, old_ids, valid_ids, overrides):
         kind, number, year = period_first.groups()
     else:
         return None
-    kind = "Semesteran" if kind.startswith("S") else "Triwulanan"
+    kind = "Semesteran" if kind.startswith("S") or kind == "H" else "Triwulanan"
     number = {"I": "1", "II": "2", "III": "3", "IV": "4"}.get(number, number)
     if int(number) > KINDS[kind][0]:
         return None
