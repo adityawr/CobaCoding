@@ -8,6 +8,7 @@ parsing, a table allow-list, row capping, and optional read-only preview.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from threading import BoundedSemaphore
@@ -1306,7 +1307,10 @@ def scenario_parameter_question(
 def user_facing_assistant_message(
     raw_response: str,
     response: AgentResponse,
+    scenario_canonicalized: bool,
 ) -> str:
+    if scenario_canonicalized and response.scenario_id in ASSESSMENT_SCENARIOS:
+        return response.interpretation
     if response.status != "PERLU_KLARIFIKASI" or not response.questions:
         return raw_response
 
@@ -1325,8 +1329,102 @@ def user_facing_assistant_message(
     )
 
 
+ASSESSMENT_SCENARIOS = {"SCN-CACM-001", "SCN-CACM-002"}
+PERIOD_LABELS = {
+    "PER-2025": "Tahunan 2025",
+    "PER-2026-S1": "Semester I 2026",
+    "PER-2026-S2": "Semester II 2026",
+}
+
+
+def explicit_assessment_period(message: str) -> str | None:
+    periods = set(re.findall(r"\bPER-\d{3,4}(?:-S[12]|-TW[1-4])?\b", message, re.I))
+    roman_ordinals = {"I": "1", "II": "2", "III": "3", "IV": "4"}
+    for pattern, suffix in (
+        (r"(?:semester(?:an)?\s*|[SH])([12]|II|I)", "S"),
+        (r"(?:triwulan(?:an)?\s*|TW|Q)([1-4]|IV|III|II|I)", "TW"),
+    ):
+        for number, year in re.findall(r"\b" + pattern + r"[\s-]+(?:tahun\s+)?(\d{4})\b", message, re.I):
+            periods.add(f"PER-{year}-{suffix}{roman_ordinals.get(number.upper(), number)}")
+        for year, number in re.findall(r"(?<!PER-)\b(\d{4})[\s-]+" + pattern + r"\b", message, re.I):
+            periods.add(f"PER-{year}-{suffix}{roman_ordinals.get(number.upper(), number)}")
+    for year in re.findall(r"\b(?:tahun(?:an)?|periode)\s+(\d{4})\b", message, re.I):
+        if not any(period.upper().startswith(f"PER-{year}-") for period in periods):
+            periods.add(f"PER-{year}")
+    if not periods and (year := re.fullmatch(r"\s*(\d{4})\s*", message)):
+        periods.add(f"PER-{year[1]}")
+    canonical_periods = {period.upper() for period in periods}
+    return canonical_periods.pop() if len(canonical_periods) == 1 else None
+
+
+def explicit_npl_threshold(message: str, specification: dict[str, Any]) -> str | None:
+    number = r"(\d+(?:[.,]\d+)?)(?![\w.,])"
+    qualifier = r"(?:>=|≥|=|:|minimal|sekurang-kurangnya)"
+    thresholds = {
+        Decimal(value.replace(",", "."))
+        for value in re.findall(
+            rf"\b(?:ambang(?:\s+NPL)?\s*(?:{qualifier})?\s*|NPL\s*{qualifier}\s*){number}",
+            message,
+            re.I,
+        )
+    }
+    for value in re.findall(rf"(?:^\s*|\bNPL\s+){number}\s*(?:%|persen\b)", message, re.I):
+        thresholds.add(Decimal(value.replace(",", ".")))
+    if len(thresholds) != 1:
+        return None
+    threshold = thresholds.pop()
+    return next(
+        (value for value in specification["allowed_values"] if Decimal(value) == threshold),
+        str(threshold),
+    )
+
+
+def assessment_scope_summary(
+    scenario: dict[str, Any],
+    resolved: dict[str, str],
+    explicit: dict[str, str],
+) -> str:
+    definitions = scenario["parameters"]
+    names = {"id_periode": "Periode penilaian", "ambang_npl": "Ambang NPL"}
+    lines = [
+        f"**{scenario['scenario_name']}** ({scenario['scenario_id']})",
+        "",
+        "### Parameter analisis",
+    ]
+    for parameter in ("id_periode", "ambang_npl"):
+        if parameter not in resolved:
+            continue
+        value = resolved[parameter]
+        specification = definitions[parameter]
+        if parameter == "id_periode":
+            display = f"{PERIOD_LABELS.get(value, value)} ({value})"
+            choices = ", ".join(PERIOD_LABELS.get(option, option) for option in specification["allowed_values"])
+        else:
+            display = f"NPL ≥ {Decimal(value).normalize():f}%"
+            choices = ", ".join(f"{Decimal(option).normalize():f}%" for option in specification["allowed_values"])
+
+        if parameter in explicit:
+            source = "sesuai permintaan"
+        elif value == specification.get("default"):
+            source = "belum disebut pada pesan ini, memakai default skenario"
+        else:
+            source = "ditafsirkan dari percakapan, tinjau sebelum menjalankan"
+        lines.append(f"- **{names[parameter]}** — {display} ({source}). Pilihan: {choices}.")
+
+    lines.append(f"- **Status entitas** — {resolved['status_entitas']}.")
+    if "ambang_npl" in resolved:
+        lines.extend((
+            "",
+            "Ambang ini adalah filter skenario pilot. Untuk mengubah parameter, "
+            "coba **Tampilkan bank aktif dengan NPL minimal 5% untuk Semester II 2026**.",
+        ))
+    lines.extend(("", "Tinjau draf SQL di editor sebelum menjalankannya."))
+    return "\n".join(lines)
+
+
 def canonicalize_approved_copilot_response(
     response: AgentResponse,
+    user_message: str = "",
 ) -> tuple[AgentResponse, bool]:
     """Replace Copilot SQL with canonical registry SQL for approved mode."""
     if response.mode != "SKENARIO_DISETUJUI":
@@ -1360,10 +1458,19 @@ def canonicalize_approved_copilot_response(
             },
         )
 
-    resolved, missing = resolve_scenario_parameters(
-        scenario,
-        response.scenario_parameters,
-    )
+    show_scope = response.scenario_id in ASSESSMENT_SCENARIOS
+    explicit: dict[str, str] = {}
+    if show_scope:
+        period = explicit_assessment_period(user_message)
+        if period is not None:
+            explicit["id_periode"] = period
+        threshold_specification = scenario["parameters"].get("ambang_npl")
+        if threshold_specification is not None:
+            threshold = explicit_npl_threshold(user_message, threshold_specification)
+            if threshold is not None:
+                explicit["ambang_npl"] = threshold
+    supplied = {**response.scenario_parameters, **explicit}
+    resolved, missing = resolve_scenario_parameters(scenario, supplied)
     if missing:
         return (
             AgentResponse(
@@ -1392,18 +1499,11 @@ def canonicalize_approved_copilot_response(
             False,
         )
 
-    rendered_sql, resolved = render_scenario_sql(
-        scenario,
-        response.scenario_parameters,
-    )
-    return (
-        build_scenario_agent_response(
-            scenario,
-            rendered_sql,
-            resolved,
-        ),
-        True,
-    )
+    rendered_sql, resolved = render_scenario_sql(scenario, supplied)
+    canonical = build_scenario_agent_response(scenario, rendered_sql, resolved)
+    if show_scope:
+        canonical.interpretation = assessment_scope_summary(scenario, resolved, explicit)
+    return canonical, True
 
 @app.post(
     "/api/scenarios/{scenario_id}/prepare"
@@ -1639,7 +1739,7 @@ def copilot_query(request: PromptRequest) -> dict[str, Any]:
     agent_response = adapt_copilot_response(raw_response)
     agent_response, scenario_canonicalized = (
         canonicalize_approved_copilot_response(
-            agent_response
+            agent_response, request.prompt
         )
     )
     result = process_agent_response(
@@ -1718,7 +1818,7 @@ def send_chat_message(
     )
     agent_response, scenario_canonicalized = (
         canonicalize_approved_copilot_response(
-            agent_response
+            agent_response, request.message
         )
     )
 
@@ -1744,6 +1844,7 @@ def send_chat_message(
     assistant_message = user_facing_assistant_message(
         raw_response,
         agent_response,
+        scenario_canonicalized,
     )
 
     status = CHAT_STORE.public_status(session)
