@@ -17,6 +17,20 @@ class CopilotClientError(Exception):
     """Kesalahan aman saat berkomunikasi dengan Copilot Studio."""
 
 
+class CopilotRateLimitError(CopilotClientError):
+    def __init__(self, retry_after: str | None = None):
+        self.retry_after = retry_after
+        super().__init__(
+            "Copilot sedang mencapai batas penggunaan. Coba lagi setelah jeda, "
+            "atau pilih skenario disetujui langsung di CACM."
+        )
+
+
+def _check_rate_limit(response: httpx.Response) -> None:
+    if response.status_code == 429:
+        raise CopilotRateLimitError(response.headers.get("Retry-After"))
+
+
 def _authorization(value: str) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {value}",
@@ -273,9 +287,6 @@ def _poll_agent_response(
                     continue
                 seen_activity_ids.add(activity_id)
 
-            if activity.get("type") != "message":
-                continue
-
             sender = activity.get("from", {})
             sender_id = (
                 sender.get("id")
@@ -288,6 +299,18 @@ def _poll_agent_response(
                 continue
 
             text_value = activity.get("text")
+            value = activity.get("value")
+            error_code = value.get("code") if isinstance(value, dict) else None
+            if error_code == "GenAIToolPlannerRateLimitReached" or (
+                isinstance(text_value, str)
+                and (
+                    "genaitoolplannerratelimitreached" in text_value.casefold()
+                    or text_value.casefold().startswith("the usage limit for generative orchestration has been reached")
+                )
+            ):
+                raise CopilotRateLimitError()
+            if activity.get("type") != "message":
+                continue
 
             if (
                 isinstance(text_value, str)
@@ -361,7 +384,7 @@ def ask_copilot_turn(
     )
 
     try:
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=timeout, event_hooks={"response": [_check_rate_limit]}) as client:
             active_state = state
 
             if active_state is None:
