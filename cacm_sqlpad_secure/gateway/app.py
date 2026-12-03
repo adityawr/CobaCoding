@@ -26,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlglot import exp, parse
 from sqlglot.errors import ParseError
-from copilot_client import CopilotClientError, ask_copilot, ask_copilot_turn
+from copilot_client import CopilotClientError, CopilotRateLimitError, ask_copilot, ask_copilot_turn
 from chat_models import ChatMessageRequest
 from chat_store import CHAT_STORE 
 from metadata_catalog import MetadataCatalogError,augment_prompt_with_metadata
@@ -607,16 +607,14 @@ def markdown_scenario_parameters(
             rf"([A-Za-z0-9_.:/-]+))"
         )
         match = pattern.search(text_without_sql)
-        if match is None:
-            continue
-        value = next(
-            (
-                candidate.strip()
-                for candidate in match.groups()
-                if candidate is not None
-            ),
-            "",
-        )
+        if match is not None:
+            value = next(candidate.strip() for candidate in match.groups() if candidate is not None)
+        else:
+            row = re.search(
+                rf"(?im)^\s*\|\s*[\x60*]*{re.escape(parameter_name)}[\x60*]*\s*\|\s*([^|\r\n]+)\|",
+                text_without_sql,
+            )
+            value = row[1].strip(" \t\x60*") if row else ""
         if value and normalized(value) not in {
             "belum tersedia",
             "belum diberikan",
@@ -866,6 +864,8 @@ def _validate_nodes(tree: exp.Expression) -> None:
     if not isinstance(tree, exp.Query):
         raise SecurityViolation("SELECT_ONLY", f"Root AST bukan query pembacaan: {tree.key}")
     for node in tree.walk():
+        if isinstance(node, exp.Placeholder):
+            raise SecurityViolation("UNBOUND_SQL_PARAMETER", "SQL masih memiliki placeholder tanpa nilai.")
         if node.key.casefold() in BLOCKED_NODE_KEYS:
             raise SecurityViolation("FORBIDDEN_OPERATION", f"Node AST dilarang: {node.key}")
         if isinstance(node, exp.Func):
@@ -1061,6 +1061,17 @@ def process_agent_response(
         safe_sql, references, cap, sensitive_aliases = validate_and_rewrite(response.sql, response.dialect)
     except SecurityViolation as exc:
         audit("query_blocked", request_id=request_id, code=exc.code, detail=exc.internal_detail, query_sha256=query_hash)
+        if exc.code == "UNBOUND_SQL_PARAMETER":
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "message": (
+                        "Draf SQL masih memiliki filter tanpa nilai. Minta Copilot membuat ulang "
+                        "draf dengan nilai periode dan filter yang lengkap."
+                    ),
+                    "code": exc.code,
+                },
+            ) from exc
         raise HTTPException(status_code=403, detail={"message": "Query tidak valid atau dilarang.", "code": exc.code}) from exc
 
     base.update(
@@ -1351,6 +1362,10 @@ def explicit_assessment_period(message: str) -> str | None:
     for year in re.findall(r"\b(?:tahun(?:an)?|periode)\s+(\d{4})\b", message, re.I):
         if not any(period.upper().startswith(f"PER-{year}-") for period in periods):
             periods.add(f"PER-{year}")
+    for half, year in re.findall(r"\bparuh\s+(pertama|kedua)\s+(?:tahun\s+)?(\d{4})\b", message, re.I):
+        periods.discard(f"PER-{year}")
+        semester = 1 if half.casefold() == "pertama" else 2
+        periods.add(f"PER-{year}-S{semester}")
     if not periods and (year := re.fullmatch(r"\s*(\d{4})\s*", message)):
         periods.add(f"PER-{year[1]}")
     canonical_periods = {period.upper() for period in periods}
@@ -1710,6 +1725,14 @@ def get_chat_session(
 
     return CHAT_STORE.public_status(session)
 
+def copilot_rate_limit_response(error: CopilotRateLimitError) -> HTTPException:
+    return HTTPException(
+        status_code=429,
+        detail={"message": str(error), "code": "COPILOT_RATE_LIMITED"},
+        headers={"Retry-After": error.retry_after} if error.retry_after else None,
+    )
+
+
 @app.post("/api/copilot-query")
 def copilot_query(request: PromptRequest) -> dict[str, Any]:
     if not COPILOT_ENABLED:
@@ -1726,6 +1749,9 @@ def copilot_query(request: PromptRequest) -> dict[str, Any]:
 
     try:
         raw_response = ask_copilot(request.prompt)
+    except CopilotRateLimitError as exc:
+        audit("copilot_rate_limited")
+        raise copilot_rate_limit_response(exc) from exc
     except CopilotClientError as exc:
         audit("copilot_connection_failed", detail=str(exc))
         raise HTTPException(
@@ -1791,6 +1817,9 @@ def send_chat_message(
             session.turn_count += 1
             session.touch()
 
+    except CopilotRateLimitError as exc:
+        audit("copilot_rate_limited", session_id=session.session_id)
+        raise copilot_rate_limit_response(exc) from exc
     except CopilotClientError as exc:
         audit(
             "chat_copilot_connection_failed",
