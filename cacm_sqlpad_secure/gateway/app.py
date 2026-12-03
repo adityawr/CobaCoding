@@ -604,7 +604,7 @@ def markdown_scenario_parameters(
             rf"(?im)(?:^|[\s,;])`?{re.escape(parameter_name)}`?"
             rf"\s*(?:=|:)\s*"
             rf"(?:`([^`\r\n]+)`|'([^'\r\n]+)'|\"([^\"\r\n]+)\"|"
-            rf"([A-Za-z0-9_.:/-]+))"
+            rf"([A-Za-z0-9_.:/-]+(?:[ \t]+[A-Za-z0-9_.:/-]+)*))"
         )
         match = pattern.search(text_without_sql)
         if match is not None:
