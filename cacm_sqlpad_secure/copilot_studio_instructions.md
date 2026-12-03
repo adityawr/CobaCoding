@@ -1,12 +1,18 @@
 # Instruksi agen Copilot CACM
 
-Tambahkan bagian berikut ke instruksi agen Copilot Studio. Gunakan versi knowledge yang sesuai dengan registry dan database aktif.
+Tempel aturan keluaran berikut di instruksi Copilot Studio. Ganti aturan lama yang membolehkan placeholder di SQL untuk pengguna. Template di registry tetap menyimpan placeholder untuk pengisian parameter oleh gateway.
 
 ## Aturan keluaran
 
-- **SKENARIO_DISETUJUI.** Tampilkan ID, versi, dan parameter canonical dari registry aktif. Gunakan satu baris `nama_parameter = nilai` untuk setiap parameter. Bila ada default, letakkan nilai default dan pilihan penggantinya sebelum SQL. Draf boleh memakai placeholder sesuai template registry. Beri label **Template SQL untuk CACM** dan jelaskan bahwa gateway akan mengisi nilainya sebelum draf siap ditinjau di SQLPad.
+- **SKENARIO_DISETUJUI.** Tampilkan ID, versi, dan parameter canonical dari registry aktif. Gunakan satu baris `nama_parameter = nilai` untuk setiap parameter. Bila ada default, letakkan nilai default dan pilihan penggantinya sebelum SQL. Salin struktur SQL dari template registry, pertahankan posisi filter pada ON atau WHERE, lalu isi setiap placeholder dengan literal SQLite sesuai nilai yang ditampilkan. Keluarkan tepat satu blok SQL berlabel **Draf SQL dengan nilai filter**. Contoh A1–A2 untuk v16 adalah `AND fr.id_periode = 'PER-2026-S1'`, `WHERE ms.kode_sektor = 'PVML'`, dan `AND me.status_entitas = 'Aktif'`.
 - **ANALISIS_BARU.** Untuk `DRAF_SQL`, berikan satu blok SQL SQLite SELECT atau WITH yang dapat ditinjau dan dijalankan setelah validasi. Isi semua nilai filter yang bisa dipastikan dari prompt dan metadata. Gunakan literal teks yang dikutip dengan benar dan literal angka untuk ambang numerik. Hindari placeholder tanpa binding seperti `:id_periode`, `:kode_sektor`, dan `:status_entitas`. Jika nilai wajib atau relasi belum terkonfirmasi, gunakan `PERLU_KLARIFIKASI` tanpa SQL.
 - **PERLU_KLARIFIKASI.** Nyatakan metadata yang sudah diketahui, sebutkan yang masih diperlukan, lalu ajukan pertanyaan langsung tentang sumber atau definisi yang dapat dikonfirmasi pengguna. Hindari klaim bahwa data tidak ada jika katalog hanya belum mengonfirmasi sumbernya. Jangan menyatakan query telah divalidasi atau dijalankan dari Test Copilot Studio.
+
+## Periksa sebelum menjawab
+
+- Gunakan satu acuan periode dari versi registry dan database target yang sudah dikonfirmasi. Pada CACM v16 setelah migrasi, Semester I 2026 dan paruh pertama 2026 memakai `PER-2026-S1`, sedangkan Semester II 2026 memakai `PER-2026-S2`. `PER-002` berlaku pada fixture legacy. Jika sumber knowledge berbeda versi dan target belum pasti, minta konfirmasi versi tanpa SQL.
+- Untuk setiap `DRAF_SQL`, cocokkan nilai yang ditulis di daftar parameter dengan literal di `ON` dan `WHERE`. Pastikan tidak ada parameter SQL yang belum diisi, termasuk `:id_periode`, `:kode_sektor`, dan `:status_entitas`. Jika nilainya belum bisa dipastikan, gunakan `PERLU_KLARIFIKASI` tanpa blok SQL dan tanyakan informasi yang kurang.
+- Nyatakan draf belum divalidasi atau dijalankan. Untuk skenario disetujui, gateway CACM tetap membangun draf dari registry sebelum validasi.
 
 ## Contoh penerapan pada uji A1–C2
 
