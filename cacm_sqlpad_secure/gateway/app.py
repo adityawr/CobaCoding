@@ -29,7 +29,7 @@ from sqlglot.errors import ParseError
 from copilot_client import CopilotClientError, CopilotRateLimitError, ask_copilot, ask_copilot_turn
 from chat_models import ChatMessageRequest
 from chat_store import CHAT_STORE, ChatSession
-from metadata_catalog import MetadataCatalogError,augment_prompt_with_metadata
+from metadata_catalog import MetadataCatalogError, augment_prompt_with_metadata, load_metadata_catalog
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -80,6 +80,11 @@ for scenario in SCENARIO_LIST:
     SCENARIOS_BY_ID[scenario_id] = scenario
 
 ALLOWED_TABLES = {item.casefold() for item in POLICY["allowed_tables"]}
+FAMILY_INDICATOR_VIEW = "v_indikator_hubungan_keluarga"
+FAMILY_VIEW_SOURCE_COLUMNS = {
+    "hubungan_keluarga": {"id_hubungan", "jenis_hubungan", "id_orang_1", "id_orang_2"},
+    "pengurus_entitas": {"id_orang", "id_entitas", "jabatan", "status_jabatan"},
+}
 ALLOWED_SCHEMAS = {item.casefold() for item in POLICY.get("allowed_schemas", [])}
 SENSITIVE_COLUMNS = {item.casefold() for item in POLICY.get("sensitive_output_columns", [])}
 SENSITIVE_FRAGMENTS = tuple(item.casefold() for item in POLICY.get("sensitive_name_fragments", []))
@@ -209,9 +214,24 @@ def prepare_copilot_prompt(
     user_message: str,
 ) -> tuple[str, list[str]]:
     try:
-        return augment_prompt_with_metadata(
-            user_message
-        )
+        if re.search(r"\b(?:ipar|keluarga|kekerabatan|menantu|mertua)\b", user_message, re.I):
+            view = next(
+                (item for item in load_metadata_catalog() if item.name.casefold() == FAMILY_INDICATOR_VIEW),
+                None,
+            )
+            if view is not None:
+                columns = ", ".join(str(column["name"]) for column in view.columns)
+                context = (
+                    f"Untuk analisis hubungan keluarga pengurus, gunakan mode ANALISIS_BARU "
+                    f"dan view SQLite {view.name} dengan kolom {columns}. "
+                    "Nilai jenis_hubungan mencakup 'Ipar', 'Suami/Istri', 'Orang Tua-Anak', "
+                    "'Saudara Kandung', dan 'Mertua-Menantu'. Untuk ipar gunakan jenis_hubungan = 'Ipar'. "
+                    "Tampilkan entitas, jabatan, status, dan lingkup hubungan sebagai indikator awal. "
+                    "Terapkan batasan aktif atau lingkup yang diminta pengguna."
+                )
+                return f"{user_message}\n\nKonteks skema SIGMA:\n{context}", [view.name]
+        _, objects = augment_prompt_with_metadata(user_message)
+        return user_message, objects
     except MetadataCatalogError as exc:
         audit(
             "metadata_context_failed",
@@ -943,7 +963,13 @@ def _sqlite_authorizer(action: int, arg1: str | None, arg2: str | None, _db: str
         return sqlite3.SQLITE_DENY
     if action == sqlite3.SQLITE_READ and arg1:
         table = arg1.casefold()
-        if table.startswith("sqlite_") or table not in ALLOWED_TABLES:
+        view_read = (
+            _db == "main"
+            and _trigger == FAMILY_INDICATOR_VIEW
+            and FAMILY_INDICATOR_VIEW in ALLOWED_TABLES
+            and arg2 in FAMILY_VIEW_SOURCE_COLUMNS.get(table, ())
+        )
+        if table.startswith("sqlite_") or (table not in ALLOWED_TABLES and not view_read):
             return sqlite3.SQLITE_DENY
     if action == sqlite3.SQLITE_FUNCTION and arg2 and arg2.casefold() in BLOCKED_FUNCTIONS:
         return sqlite3.SQLITE_DENY
@@ -1781,12 +1807,12 @@ def copilot_query(request: PromptRequest) -> dict[str, Any]:
                 "code": "COPILOT_DISABLED",
             },
         )
-    _copilot_prompt, metadata_context_objects = (
+    copilot_prompt, metadata_context_objects = (
         prepare_copilot_prompt(request.prompt)
     )
 
     try:
-        raw_response = ask_copilot(request.prompt)
+        raw_response = ask_copilot(copilot_prompt)
     except CopilotRateLimitError as exc:
         audit("copilot_rate_limited")
         raise copilot_rate_limit_response(exc) from exc
@@ -1844,7 +1870,7 @@ def process_chat_message(session: ChatSession, request: ChatMessageRequest) -> d
             response = build_scenario_agent_response(scenario, sql, resolved)
             return finish_chat_turn(session, response, True, "", [], "registry_clarification")
 
-    _, metadata_context_objects = (
+    copilot_prompt, metadata_context_objects = (
         prepare_copilot_prompt(request.message)
     )
     conversation_reused = (
@@ -1853,7 +1879,7 @@ def process_chat_message(session: ChatSession, request: ChatMessageRequest) -> d
 
     try:
         copilot_result = ask_copilot_turn(
-            prompt=request.message,
+            prompt=copilot_prompt,
             state=session.copilot_state,
         )
         session.copilot_state = copilot_result.state
