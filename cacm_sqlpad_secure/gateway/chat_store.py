@@ -19,6 +19,7 @@ class ChatSession:
     last_activity_at: datetime
     copilot_state: CopilotConversationState | None = None
     turn_count: int = 0
+    pending_insurance_parameters: dict[str, str] | None = None
 
     # Mencegah dua request bersamaan menggunakan conversation
     # Copilot yang sama.
@@ -103,6 +104,7 @@ class ChatStore:
 
         with session.turn_lock:
             session.copilot_state = None
+            session.pending_insurance_parameters = None
             session.turn_count = 0
             session.touch()
 
