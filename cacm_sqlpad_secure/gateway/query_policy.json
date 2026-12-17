@@ -35,6 +35,7 @@
     "tindak_lanjut_audit",
     "transaksi_anomali",
     "v_entitas_lintas_sektor",
+    "v_indikator_hubungan_keluarga",
     "v_pemegang_saham_pengendali",
     "v_pengaduan_lintas_sektor",
     "v_profil_360_entitas",
