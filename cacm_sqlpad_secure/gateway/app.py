@@ -28,7 +28,7 @@ from sqlglot import exp, parse
 from sqlglot.errors import ParseError
 from copilot_client import CopilotClientError, CopilotRateLimitError, ask_copilot, ask_copilot_turn
 from chat_models import ChatMessageRequest
-from chat_store import CHAT_STORE 
+from chat_store import CHAT_STORE, ChatSession
 from metadata_catalog import MetadataCatalogError,augment_prompt_with_metadata
 
 
@@ -1285,7 +1285,7 @@ def scenario_parameter_question(
     )
     display_name = specification.get(
         "display_name",
-        parameter_name,
+        parameter_name.replace("_", " "),
     )
     options = specification.get("allowed_options")
     if isinstance(options, list) and options:
@@ -1298,11 +1298,7 @@ def scenario_parameter_question(
             if isinstance(value, str) and isinstance(label, str):
                 rendered_options.append(f"{label} (`{value}`)")
         if rendered_options:
-            return (
-                f"Pilih {display_name}: "
-                + ", ".join(rendered_options)
-                + ". Anda cukup menyebutkan nama periodenya."
-            )
+            return f"Pilih {display_name}: " + ", ".join(rendered_options) + "."
 
     allowed_values = specification.get("allowed_values")
     if isinstance(allowed_values, list) and allowed_values:
@@ -1320,6 +1316,8 @@ def user_facing_assistant_message(
     response: AgentResponse,
     scenario_canonicalized: bool,
 ) -> str:
+    if response.mode == "SKENARIO_DISETUJUI" and response.status == "PERLU_KLARIFIKASI":
+        return response.interpretation + "\n\n" + "\n".join(response.questions)
     if scenario_canonicalized and response.scenario_id in ASSESSMENT_SCENARIOS:
         return response.interpretation
     if response.status != "PERLU_KLARIFIKASI" or not response.questions:
@@ -1341,6 +1339,7 @@ def user_facing_assistant_message(
 
 
 ASSESSMENT_SCENARIOS = {"SCN-CACM-001", "SCN-CACM-002"}
+INSURANCE_RISK_SCENARIO = "SCN-CACM-003"
 PERIOD_LABELS = {
     "PER-2025": "Tahunan 2025",
     "PER-2026-S1": "Semester I 2026",
@@ -1370,6 +1369,23 @@ def explicit_assessment_period(message: str) -> str | None:
         periods.add(f"PER-{year[1]}")
     canonical_periods = {period.upper() for period in periods}
     return canonical_periods.pop() if len(canonical_periods) == 1 else None
+
+
+def insurance_risk_choice(message: str, *, short_reply: bool = False) -> str | None:
+    scenario = SCENARIOS_BY_ID[INSURANCE_RISK_SCENARIO]
+    choices = scenario["parameters"]["tingkat_risiko"]["allowed_values"]
+    options = "|".join(re.escape(choice) for choice in choices)
+    direct = re.fullmatch(
+        rf"\s*(?:(?:pilih|gunakan)\s+)?(?:(?:tingkat\s+)?risiko\s+)?({options})[.!]?\s*",
+        message,
+        re.I,
+    )
+    if direct:
+        return next(choice for choice in choices if choice.casefold() == direct[1].casefold())
+    if short_reply:
+        return None
+    matches = {match.casefold() for match in re.findall(rf"\b(?:ber)?risiko\s+({options})\b", message, re.I)}
+    return next((choice for choice in choices if matches == {choice.casefold()}), None)
 
 
 def explicit_npl_threshold(message: str, specification: dict[str, Any]) -> str | None:
@@ -1475,7 +1491,7 @@ def canonicalize_approved_copilot_response(
 
     show_scope = response.scenario_id in ASSESSMENT_SCENARIOS
     explicit: dict[str, str] = {}
-    if show_scope:
+    if show_scope or response.scenario_id == INSURANCE_RISK_SCENARIO:
         period = explicit_assessment_period(user_message)
         if period is not None:
             explicit["id_periode"] = period
@@ -1485,8 +1501,29 @@ def canonicalize_approved_copilot_response(
             if threshold is not None:
                 explicit["ambang_npl"] = threshold
     supplied = {**response.scenario_parameters, **explicit}
-    resolved, missing = resolve_scenario_parameters(scenario, supplied)
-    if missing:
+    needs_clarification: set[str] = set()
+    if response.scenario_id == INSURANCE_RISK_SCENARIO and user_message:
+        if risk := insurance_risk_choice(user_message):
+            supplied["tingkat_risiko"] = risk
+        else:
+            supplied.pop("tingkat_risiko", None)
+            needs_clarification.add("tingkat_risiko")
+
+    while True:
+        try:
+            resolved, missing = resolve_scenario_parameters(scenario, supplied)
+            break
+        except HTTPException as exc:
+            parameter = exc.detail.get("parameter") if isinstance(exc.detail, dict) else None
+            if exc.status_code != 422 or parameter not in supplied:
+                raise
+            supplied.pop(parameter)
+            needs_clarification.add(parameter)
+
+    needs_clarification.update(missing)
+    if needs_clarification:
+        for parameter in needs_clarification:
+            resolved.pop(parameter, None)
         return (
             AgentResponse(
                 match_type="COCOK",
@@ -1498,8 +1535,8 @@ def canonicalize_approved_copilot_response(
                 scenario_version=response.scenario_version,
                 scenario_parameters=resolved,
                 interpretation=(
-                    "Skenario approved ditemukan, tetapi parameter "
-                    "wajib belum lengkap."
+                    "Skenario ditemukan. Lengkapi atau koreksi parameter berikut "
+                    "agar SIGMA dapat menyiapkan draf SQL."
                 ),
                 assumptions=[],
                 questions=[
@@ -1507,7 +1544,8 @@ def canonicalize_approved_copilot_response(
                         scenario,
                         parameter_name,
                     )
-                    for parameter_name in missing
+                    for parameter_name in scenario["parameters"]
+                    if parameter_name in needs_clarification
                 ],
                 knowledge_references=["scenario_registry.json"],
             ),
@@ -1792,30 +1830,33 @@ def send_chat_message(
     request: ChatMessageRequest,
 ) -> dict[str, Any]:
     session = require_chat_session(session_id)
+    with session.turn_lock:
+        return process_chat_message(session, request)
+
+
+def process_chat_message(session: ChatSession, request: ChatMessageRequest) -> dict[str, Any]:
+    if session.pending_insurance_parameters is not None:
+        # A short clarification reply can be resolved without asking Copilot again.
+        if risk := insurance_risk_choice(request.message, short_reply=True):
+            scenario = require_approved_scenario(INSURANCE_RISK_SCENARIO)
+            supplied = {**session.pending_insurance_parameters, "tingkat_risiko": risk}
+            sql, resolved = render_scenario_sql(scenario, supplied)
+            response = build_scenario_agent_response(scenario, sql, resolved)
+            return finish_chat_turn(session, response, True, "", [], "registry_clarification")
+
     _, metadata_context_objects = (
         prepare_copilot_prompt(request.message)
     )
-
-    # Apakah sebelum request ini conversation Copilot
-    # sudah tersedia?
     conversation_reused = (
         session.copilot_state is not None
     )
 
     try:
-        # Satu session hanya boleh memproses satu turn
-        # dalam satu waktu.
-        with session.turn_lock:
-            copilot_result = ask_copilot_turn(
-                prompt=request.message,
-                state=session.copilot_state,
-            )
-
-            session.copilot_state = (
-                copilot_result.state
-            )
-            session.turn_count += 1
-            session.touch()
+        copilot_result = ask_copilot_turn(
+            prompt=request.message,
+            state=session.copilot_state,
+        )
+        session.copilot_state = copilot_result.state
 
     except CopilotRateLimitError as exc:
         audit("copilot_rate_limited", session_id=session.session_id)
@@ -1850,31 +1891,45 @@ def send_chat_message(
             agent_response, request.message
         )
     )
+    return finish_chat_turn(
+        session, agent_response, scenario_canonicalized, raw_response, metadata_context_objects,
+        "json" if raw_response.lstrip().startswith(("{", "```json")) else "markdown_adapter",
+        conversation_reused,
+    )
 
-    # Chat tidak boleh langsung mengeksekusi query.
-    # Query hanya dipersiapkan untuk ditinjau atau disalin.
+
+def finish_chat_turn(
+    session: ChatSession,
+    agent_response: AgentResponse,
+    scenario_canonicalized: bool,
+    raw_response: str,
+    metadata_context_objects: list[str],
+    response_format: str,
+    conversation_reused: bool = False,
+) -> dict[str, Any]:
     gateway_result = process_agent_response(
         agent_response,
         source="copilot_chat",
         execute_query=False,
     )
 
-    gateway_result["raw_agent_format"] = (
-        "json"
-        if raw_response.lstrip().startswith(
-            ("{", "```json")
-        )
-        else "markdown_adapter"
-    )
+    gateway_result["raw_agent_format"] = response_format
     gateway_result["scenario_canonicalized"] = (
         scenario_canonicalized
     )
 
-    assistant_message = user_facing_assistant_message(
-        raw_response,
-        agent_response,
-        scenario_canonicalized,
+    assistant_message = (
+        user_facing_assistant_message(raw_response, agent_response, scenario_canonicalized)
+        if raw_response else agent_response.interpretation
     )
+
+    session.pending_insurance_parameters = None
+    if agent_response.status == "PERLU_KLARIFIKASI" and agent_response.scenario_id == INSURANCE_RISK_SCENARIO:
+        scenario_parameters = SCENARIOS_BY_ID[INSURANCE_RISK_SCENARIO]["parameters"]
+        if set(scenario_parameters) - set(agent_response.scenario_parameters) == {"tingkat_risiko"}:
+            session.pending_insurance_parameters = agent_response.scenario_parameters
+    session.turn_count += 1
+    session.touch()
 
     status = CHAT_STORE.public_status(session)
 
