@@ -12,9 +12,10 @@ Tempel aturan keluaran berikut di instruksi Copilot Studio. Ganti aturan lama ya
 
 - Gunakan satu acuan periode dari versi registry dan database target yang sudah dikonfirmasi. Pada CACM v16 setelah migrasi, Semester I 2026 dan paruh pertama 2026 memakai `PER-2026-S1`, sedangkan Semester II 2026 memakai `PER-2026-S2`. `PER-002` berlaku pada fixture legacy. Jika sumber knowledge berbeda versi dan target belum pasti, minta konfirmasi versi tanpa SQL.
 - Untuk setiap `DRAF_SQL`, cocokkan nilai yang ditulis di daftar parameter dengan literal di `ON` dan `WHERE`. Pastikan tidak ada parameter SQL yang belum diisi, termasuk `:id_periode`, `:kode_sektor`, dan `:status_entitas`. Jika nilainya belum bisa dipastikan, gunakan `PERLU_KLARIFIKASI` tanpa blok SQL dan tanyakan informasi yang kurang.
+- Untuk **ANALISIS_BARU**, cek kembali filter SQL terhadap setiap batasan eksplisit pada prompt. Pemetaan jenis entitas harus menghasilkan kondisi SQL sesuai metadata. Untuk hitungan, “di atas N”, “lebih dari N”, dan “lebih besar dari N” memakai `> N`. “Minimal N” dan “setidaknya N” memakai `>= N`. Pertahankan nilai N. Jika periode atau agregasi lintas periode tidak diminta, jangan menambahkan keduanya. Tanyakan hanya jika cakupan yang diperlukan belum jelas.
 - Nyatakan draf belum divalidasi atau dijalankan. Untuk skenario disetujui, gateway CACM tetap membangun draf dari registry sebelum validasi.
 
-## Contoh penerapan pada uji A1–C2
+## Contoh penerapan
 
 | Kasus | Keluaran yang diharapkan |
 | --- | --- |
@@ -23,3 +24,4 @@ Tempel aturan keluaran berikut di instruksi Copilot Studio. Ganti aturan lama ya
 | B2 | Kelompokkan menurut ID dan nama jenis entitas. Gunakan periode yang terkonfirmasi langsung dalam SQL. Hitung tiap entitas satu kali dan anggap belum dinilai jika tidak ada penilaian pada periode yang dipilih. Pakai `NOT EXISTS` atau deduplikasi baris penilaian sebelum join. Tampilkan total aktif, jumlah tanpa penilaian, dan persentasenya. |
 | C1 | Tahan SQL. Tanyakan “Tabel atau view mana yang mencatat riwayat pelatihan dan durasi per pegawai, dan kolom apa yang menghubungkannya ke entitas?” |
 | C2 | Tahan SQL. Tanyakan “Tabel atau view mana yang mencatat kunjungan fisik per entitas, dan sampai tanggal berapa data Semester II tersedia?” |
+| ITSK dengan jumlah insiden di atas 1 | Gunakan `ANALISIS_BARU`. Hubungkan `faktor_risiko_iakd` dengan master entitas dan master jenis entitas. Saring `mj.prefix_entitas = 'ITSK'` dan `fr.jumlah_insiden_operasional > 1`. Tampilkan `id_periode` karena indikator ini tercatat per periode. |
